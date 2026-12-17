@@ -175,7 +175,7 @@ export function CuratorSettingsSheet({
         initial={{ y: 40, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 40, opacity: 0 }}
-        className="w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-6 max-h-[92vh] overflow-y-auto space-y-5"
+        className="w-full sm:max-w-xl rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] max-h-[88dvh] overflow-y-auto no-scrollbar space-y-5"
       >
         {/* Header */}
         <div className="flex items-center justify-between">

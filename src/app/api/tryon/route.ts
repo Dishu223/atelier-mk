@@ -88,12 +88,31 @@ async function runNanoBananaTryOn(params: {
   const { apiKey, personImageDataUrl, garments } = params;
   const person = splitDataUrl(personImageDataUrl);
 
+  const hasBag = garments.some((g) => /bag|purse|tote|clutch|crossbody/i.test(`${g.label} ${g.description}`));
+  const hasShoes = garments.some((g) => /shoe|boot|heel|loafer|flat|sneaker|footwear/i.test(`${g.label} ${g.description}`));
+  const hasJewelry = garments.some((g) => /jewel|earring|necklace|ring|bracelet|pearl/i.test(`${g.label} ${g.description}`));
+
+  const accessoryGuidance = [
+    hasBag
+      ? '- Since a bag/purse is included, naturally adjust her arm, hand, or shoulder pose slightly (e.g., holding the bag cleanly in her hand or wearing it naturally on her shoulder/crossbody) so the bag is clearly visible.'
+      : '',
+    hasShoes
+      ? '- Since footwear is included, use a natural head-to-toe full-body mirror framing so the shoes on her feet are clearly visible.'
+      : '',
+    hasJewelry
+      ? '- Since jewelry/accessories are included, render the earrings, necklace, or finishing piece clearly and proportionately.'
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   const parts: Array<Record<string, unknown>> = [
     {
       text: `Create a photorealistic virtual try-on photograph.
-Keep the EXACT same person (face, hair, skin tone, body proportions, pose) and EXACT same room/background from Image 1.
-Dress this person realistically in the following wardrobe pieces shown in the subsequent reference images:
+Keep the EXACT same person (face, hair, skin tone, body proportions) and the same room/lighting aesthetic from Image 1.
+Dress this person realistically in ALL of the following wardrobe pieces shown in the subsequent reference images:
 ${garments.map((g, i) => `- Image ${i + 2} (${g.label}): ${g.description}`).join('\n')}
+${accessoryGuidance}
 Preserve fabric texture, silhouette, natural draping, and realistic lighting. Output one single high-resolution photograph.`,
     },
     { inline_data: { mime_type: person.mimeType, data: person.base64 } },

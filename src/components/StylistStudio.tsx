@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Loader2, Sparkles, SunMedium, Wand2 } from 'lucide-react';
+import { History, Loader2, Sparkles, SunMedium, Wand2, X } from 'lucide-react';
 import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
 import {
   generateLocalStyledOutfits,
@@ -47,14 +47,45 @@ export function StylistStudio({
   onOpenSettings,
 }: StylistStudioProps) {
   const [prompt, setPrompt] = useState('');
+  const [recentPrompts, setRecentPrompts] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const saved = localStorage.getItem('atelier_mk_recent_prompts');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed.slice(0, 6);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
   const [mood, setMood] = useState<PsychMoodId>('quiet-focus');
   const [loading, setLoading] = useState(false);
   const [engineBadge, setEngineBadge] = useState<string | null>(null);
+
+  function rememberPrompt(text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    setRecentPrompts((prev) => {
+      const next = [clean, ...prev.filter((p) => p.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        6
+      );
+      try {
+        localStorage.setItem('atelier_mk_recent_prompts', JSON.stringify(next));
+      } catch {
+        // Ignore storage quota
+      }
+      return next;
+    });
+  }
 
   async function handleCompose(customPrompt?: string) {
     if (items.length === 0) return;
     const finalPrompt = customPrompt ?? prompt;
     if (customPrompt !== undefined) setPrompt(customPrompt);
+    rememberPrompt(finalPrompt);
 
     try {
       setLoading(true);
@@ -166,8 +197,46 @@ export function StylistStudio({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="e.g. Morning psych lecture, then iced matcha with friends, a bit breezy..."
-            className="w-full rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-4 py-3 text-[14px] text-[var(--at-ink)] placeholder:text-[var(--at-ink-muted)] focus:outline-none focus:border-[var(--at-accent)] resize-none"
+            className="w-full rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-4 py-3 text-[16px] sm:text-[14px] text-[var(--at-ink)] placeholder:text-[var(--at-ink-muted)] focus:outline-none focus:border-[var(--at-accent)] resize-none"
           />
+
+          {recentPrompts.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-archive text-[9px] tracking-[0.16em] uppercase text-[var(--at-ink-muted)] flex items-center gap-1">
+                  <History className="w-3 h-3 text-[var(--at-accent)]" />
+                  <span>Recent</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRecentPrompts([]);
+                    try {
+                      localStorage.removeItem('atelier_mk_recent_prompts');
+                    } catch {
+                      // Ignore
+                    }
+                  }}
+                  className="text-[11px] text-[var(--at-ink-muted)] hover:text-[var(--at-ink)] flex items-center gap-0.5"
+                >
+                  <X className="w-3 h-3" />
+                  <span>Clear</span>
+                </button>
+              </div>
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                {recentPrompts.map((rp) => (
+                  <button
+                    key={rp}
+                    type="button"
+                    onClick={() => setPrompt(rp)}
+                    className="shrink-0 min-h-[36px] px-3 rounded-full border border-[var(--at-accent)]/40 bg-[var(--at-accent-soft)]/50 hover:border-[var(--at-accent)] text-[12px] text-[var(--at-ink)] transition-colors"
+                  >
+                    {rp}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Quick Occasion Suggestions */}
           <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">

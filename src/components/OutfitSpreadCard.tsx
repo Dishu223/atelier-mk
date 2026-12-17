@@ -46,6 +46,7 @@ export function OutfitSpreadCard({
   const [tryOnError, setTryOnError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [wornFeedback, setWornFeedback] = useState(false);
+  const [promptCopied, setPromptCopied] = useState(false);
 
   const moodMeta = getPsychMoodMeta(outfit.psychMood);
 
@@ -157,6 +158,16 @@ export function OutfitSpreadCard({
       }
     }
     throw lastErr ?? new Error('Try-On failed.');
+  }
+
+  function handleCopyFlowPrompt() {
+    const list = tickedSlots
+      .map(({ label, item }) => `- ${label}: ${item.name} (${item.fabric}, ${item.colors.join(' ')})`)
+      .join('\n');
+    const promptText = `Keep the exact person, face, hair, and room aesthetic from my reference photo. Dress me in this complete outfit:\n${list}\nAdjust my arm/hand pose slightly if needed so any bag/purse is naturally held or worn, and frame full-body if shoes are included.`;
+    navigator.clipboard?.writeText(promptText).catch(() => null);
+    setPromptCopied(true);
+    setTimeout(() => setPromptCopied(false), 2200);
   }
 
   function handleDownloadTryOn() {
@@ -507,7 +518,7 @@ export function OutfitSpreadCard({
               initial={{ y: 36, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 36, opacity: 0 }}
-              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-6 max-h-[90vh] overflow-y-auto no-scrollbar"
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5 sm:p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] max-h-[88dvh] overflow-y-auto no-scrollbar"
             >
               <div className="flex items-center justify-between mb-4">
                 <div>
@@ -553,6 +564,35 @@ export function OutfitSpreadCard({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Your Reference Photo Strip */}
+                  <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={profile.bodyPhotoDataUrl}
+                        alt="Your reference"
+                        className="w-14 h-16 object-cover rounded-xl border border-[var(--at-border)] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-accent)]">
+                          Your Reference Photo
+                        </p>
+                        <p className="text-[12px] text-[var(--at-ink-secondary)] leading-snug mt-0.5">
+                          Tip: Full-body mirror shot gives the cleanest shoes + purse framing.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTryOnModal(false);
+                        onUploadBodyPhotoNeeded?.();
+                      }}
+                      className="shrink-0 min-h-[36px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] text-[11px] font-medium text-[var(--at-ink)]"
+                    >
+                      Swap
+                    </button>
+                  </div>
+
                   {/* Tick Pieces to Include in Visual Presentation */}
                   <div>
                     <div className="flex items-center justify-between mb-2">
@@ -686,7 +726,7 @@ export function OutfitSpreadCard({
                     <select
                       value={tryOnSpace}
                       onChange={(e) => setTryOnSpace(e.target.value)}
-                      className="min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                      className="min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[16px] sm:text-[13px] text-[var(--at-ink)]"
                     >
                       <option value="fashn-ai/fashn-vton-1.5">
                         FASHN VTON 1.5 (Fast &amp; Free · Tops + Bottoms)
@@ -709,26 +749,36 @@ export function OutfitSpreadCard({
                     </p>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={tryOnLoading}
-                    onClick={handleRunVirtualTryOn}
-                    className="w-full min-h-[48px] rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[14px] font-medium flex items-center justify-center gap-2 disabled:opacity-60"
-                  >
-                    {tryOnLoading ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>{tryOnStatus || 'Developing Preview (~20-40s on free GPU)...'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-4 h-4" strokeWidth={1.5} />
-                        <span>
-                          {outfit.tryOnImageUrl ? 'Regenerate Preview' : 'Generate Try-On Image'}
-                        </span>
-                      </>
-                    )}
-                  </button>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={tryOnLoading}
+                      onClick={handleRunVirtualTryOn}
+                      className="flex-1 min-h-[48px] rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[14px] font-medium flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      {tryOnLoading ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>{tryOnStatus || 'Developing Preview (~20-40s on free GPU)...'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-4 h-4" strokeWidth={1.5} />
+                          <span>
+                            {outfit.tryOnImageUrl ? 'Regenerate Preview' : 'Generate Try-On Image'}
+                          </span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyFlowPrompt}
+                      className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1.5"
+                    >
+                      <span>{promptCopied ? 'Copied!' : 'Copy Flow Prompt'}</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </motion.div>

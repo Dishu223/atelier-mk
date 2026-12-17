@@ -267,7 +267,7 @@ export function AtelierShell() {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--at-bg)] atelier-grain pb-28">
+    <div className="min-h-screen bg-[var(--at-bg)] atelier-grain pb-32 overflow-x-hidden">
       {!profile.hasSeenWelcome && (
         <WelcomeSplash
           profile={profile}
