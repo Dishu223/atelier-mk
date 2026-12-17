@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { BookOpen, Shirt, Shuffle, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { BookOpen, Cloud, Shirt, Shuffle, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { AtelierBrandMark } from '@/components/AtelierBrandMark';
 import { ClosetVault } from '@/components/ClosetVault';
 import { CuratorSettingsSheet } from '@/components/CuratorSettingsSheet';
@@ -11,11 +11,14 @@ import { RemixCarousel } from '@/components/RemixCarousel';
 import { StylistStudio } from '@/components/StylistStudio';
 import { WelcomeSplash } from '@/components/WelcomeSplash';
 import {
+  checkAndAutoPullFromSupabase,
   clearSampleItems,
   DEFAULT_PROFILE,
   deleteItem,
   deleteJournalEntry,
+  isCloudSyncConfigured,
   loadAtelierState,
+  pushWorkspaceToSupabase,
   restoreSampleItems,
   saveProfile,
   saveRecentOutfits,
@@ -37,12 +40,30 @@ export function AtelierShell() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('atelier');
   const [showSettings, setShowSettings] = useState(false);
+  const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'synced'>('idle');
+  const pushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [profile, setProfile] = useState<AtelierProfile>(DEFAULT_PROFILE);
   const [items, setItems] = useState<WardrobeItem[]>([]);
   const [outfits, setOutfits] = useState<CuratedOutfit[]>([]);
   const [generatedOutfits, setGeneratedOutfits] = useState<CuratedOutfit[]>([]);
   const [journal, setJournal] = useState<JournalEntry[]>([]);
+
+  const scheduleCloudPush = useCallback((latestProfile: AtelierProfile) => {
+    if (!isCloudSyncConfigured(latestProfile)) return;
+    if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+    setSyncState('syncing');
+    pushTimerRef.current = setTimeout(async () => {
+      try {
+        const ts = await pushWorkspaceToSupabase(latestProfile);
+        const stamped = { ...latestProfile, lastSyncedAt: ts };
+        await saveProfile(stamped);
+        setSyncState('synced');
+      } catch {
+        setSyncState('idle');
+      }
+    }, 1200);
+  }, []);
 
   const reloadAll = useCallback(async () => {
     const state = await loadAtelierState();
@@ -57,7 +78,7 @@ export function AtelierShell() {
 
   useEffect(() => {
     let active = true;
-    loadAtelierState().then((state) => {
+    loadAtelierState().then(async (state) => {
       if (!active) return;
       setProfile(state.profile);
       setItems(state.items);
@@ -66,12 +87,29 @@ export function AtelierShell() {
       setJournal(state.journal);
       applyThemeCssVars(state.profile.themeId);
       setReady(true);
+
+      if (isCloudSyncConfigured(state.profile)) {
+        setSyncState('syncing');
+        const pulled = await checkAndAutoPullFromSupabase(state.profile);
+        if (pulled && active) {
+          const fresh = await loadAtelierState();
+          if (!active) return;
+          setProfile(fresh.profile);
+          setItems(fresh.items);
+          setOutfits(fresh.outfits);
+          setGeneratedOutfits(fresh.recentOutfits);
+          setJournal(fresh.journal);
+          applyThemeCssVars(fresh.profile.themeId);
+        }
+        if (active) setSyncState('synced');
+      }
     });
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/sw.js').catch(() => null);
     }
     return () => {
       active = false;
+      if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
     };
   }, []);
 
@@ -89,6 +127,7 @@ export function AtelierShell() {
     setProfile(next);
     applyThemeCssVars(next.themeId);
     saveProfile(next);
+    scheduleCloudPush(next);
   }
 
   async function handleSaveItem(item: WardrobeItem) {
@@ -97,6 +136,7 @@ export function AtelierShell() {
       return exists ? prev.map((p) => (p.id === item.id ? item : p)) : [item, ...prev];
     });
     await upsertItem(item);
+    scheduleCloudPush(profile);
   }
 
   async function handleSaveItemsBatch(batch: WardrobeItem[]) {
@@ -105,16 +145,19 @@ export function AtelierShell() {
     for (const item of batch) {
       await upsertItem(item);
     }
+    scheduleCloudPush(profile);
   }
 
   async function handleDeleteItem(id: string) {
     setItems((prev) => prev.filter((p) => p.id !== id));
     await deleteItem(id);
+    scheduleCloudPush(profile);
   }
 
   async function handleClearSamples() {
     setItems((prev) => prev.filter((i) => !i.isSample));
     await clearSampleItems();
+    scheduleCloudPush(profile);
   }
 
   async function handleRestoreSamples() {
@@ -138,6 +181,7 @@ export function AtelierShell() {
       return next;
     });
     await upsertOutfit(updated);
+    scheduleCloudPush(profile);
   }
 
   async function handleUpdateOutfit(outfit: CuratedOutfit) {
@@ -151,6 +195,7 @@ export function AtelierShell() {
       return next;
     });
     await upsertOutfit(outfit);
+    scheduleCloudPush(profile);
   }
 
   function handleSetGeneratedOutfits(nextOutfits: CuratedOutfit[]) {
@@ -193,16 +238,19 @@ export function AtelierShell() {
   async function handleSaveRemixCombo(outfit: CuratedOutfit) {
     setOutfits((prev) => [outfit, ...prev]);
     await upsertOutfit(outfit);
+    scheduleCloudPush(profile);
   }
 
   async function handleAddJournal(entry: JournalEntry) {
     setJournal((prev) => [entry, ...prev]);
     await upsertJournalEntry(entry);
+    scheduleCloudPush(profile);
   }
 
   async function handleDeleteJournal(id: string) {
     setJournal((prev) => prev.filter((e) => e.id !== id));
     await deleteJournalEntry(id);
+    scheduleCloudPush(profile);
   }
 
   if (!ready) {
@@ -242,15 +290,25 @@ export function AtelierShell() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowSettings(true)}
-            aria-label="Personalize and Curator Settings"
-            className="min-h-[44px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[var(--at-ink-secondary)] text-[12px] font-medium flex items-center gap-1.5 transition-colors"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--at-accent)]" strokeWidth={1.6} />
-            <span>Personalize</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {syncState !== 'idle' && (
+              <span className="font-archive text-[9px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)] flex items-center gap-1">
+                <Cloud className="w-3.5 h-3.5 text-[var(--at-accent)]" strokeWidth={1.6} />
+                <span className="hidden sm:inline">
+                  {syncState === 'syncing' ? 'Syncing' : 'Synced'}
+                </span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="Personalize and Curator Settings"
+              className="min-h-[44px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[var(--at-ink-secondary)] text-[12px] font-medium flex items-center gap-1.5 transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--at-accent)]" strokeWidth={1.6} />
+              <span>Personalize</span>
+            </button>
+          </div>
         </div>
       </header>
 

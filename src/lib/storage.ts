@@ -261,9 +261,10 @@ export async function pullWorkspaceFromSupabase(
   }
 
   const incoming = data.payload as AtelierBackupPayload;
-  // Preserve device-local connection credentials
+  // Preserve device-local connection credentials and local body photo if cloud didn't have one
   incoming.profile = {
     ...incoming.profile,
+    bodyPhotoDataUrl: incoming.profile.bodyPhotoDataUrl || profile.bodyPhotoDataUrl,
     geminiApiKeyOverride: profile.geminiApiKeyOverride,
     hfTokenOverride: profile.hfTokenOverride,
     supabaseUrl: profile.supabaseUrl,
@@ -274,4 +275,32 @@ export async function pullWorkspaceFromSupabase(
 
   await importAtelierBackup(incoming);
   return incoming;
+}
+
+export async function checkAndAutoPullFromSupabase(
+  profile: AtelierProfile
+): Promise<boolean> {
+  const { url, anonKey, roomId } = getSupabaseCredentials(profile);
+  if (!url || !anonKey || !roomId) return false;
+  try {
+    const supabase = createClient(url, anonKey);
+    const { data, error } = await supabase
+      .from('atelier_workspaces')
+      .select('updated_at')
+      .eq('room_code', roomId)
+      .single();
+
+    if (error || !data?.updated_at) return false;
+
+    const cloudTime = Date.parse(String(data.updated_at));
+    const localTime = profile.lastSyncedAt ? Date.parse(profile.lastSyncedAt) : 0;
+
+    if (!Number.isNaN(cloudTime) && cloudTime > localTime) {
+      await pullWorkspaceFromSupabase(profile);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
