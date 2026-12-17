@@ -1,0 +1,336 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { BookOpen, Shirt, Shuffle, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { AtelierBrandMark } from '@/components/AtelierBrandMark';
+import { ClosetVault } from '@/components/ClosetVault';
+import { CuratorSettingsSheet } from '@/components/CuratorSettingsSheet';
+import { LookbookJournal } from '@/components/LookbookJournal';
+import { RemixCarousel } from '@/components/RemixCarousel';
+import { StylistStudio } from '@/components/StylistStudio';
+import { WelcomeSplash } from '@/components/WelcomeSplash';
+import {
+  clearSampleItems,
+  DEFAULT_PROFILE,
+  deleteItem,
+  deleteJournalEntry,
+  loadAtelierState,
+  restoreSampleItems,
+  saveProfile,
+  upsertItem,
+  upsertJournalEntry,
+  upsertOutfit,
+} from '@/lib/storage';
+import { applyThemeCssVars } from '@/lib/themes';
+import type {
+  AtelierProfile,
+  CuratedOutfit,
+  JournalEntry,
+  WardrobeItem,
+} from '@/types/atelier';
+
+type TabId = 'atelier' | 'remix' | 'closet' | 'lookbook';
+
+export function AtelierShell() {
+  const [ready, setReady] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabId>('atelier');
+  const [showSettings, setShowSettings] = useState(false);
+
+  const [profile, setProfile] = useState<AtelierProfile>(DEFAULT_PROFILE);
+  const [items, setItems] = useState<WardrobeItem[]>([]);
+  const [outfits, setOutfits] = useState<CuratedOutfit[]>([]);
+  const [generatedOutfits, setGeneratedOutfits] = useState<CuratedOutfit[]>([]);
+  const [journal, setJournal] = useState<JournalEntry[]>([]);
+
+  const reloadAll = useCallback(async () => {
+    const state = await loadAtelierState();
+    setProfile(state.profile);
+    setItems(state.items);
+    setOutfits(state.outfits);
+    setJournal(state.journal);
+    applyThemeCssVars(state.profile.themeId);
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadAtelierState().then((state) => {
+      if (!active) return;
+      setProfile(state.profile);
+      setItems(state.items);
+      setOutfits(state.outfits);
+      setJournal(state.journal);
+      applyThemeCssVars(state.profile.themeId);
+      setReady(true);
+    });
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => null);
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const itemsById = useMemo(
+    () => new Map(items.map((item) => [item.id, item])),
+    [items]
+  );
+
+  const savedOutfits = useMemo(
+    () => outfits.filter((o) => o.isSaved),
+    [outfits]
+  );
+
+  function handleUpdateProfile(next: AtelierProfile) {
+    setProfile(next);
+    applyThemeCssVars(next.themeId);
+    saveProfile(next);
+  }
+
+  async function handleSaveItem(item: WardrobeItem) {
+    setItems((prev) => {
+      const exists = prev.some((p) => p.id === item.id);
+      return exists ? prev.map((p) => (p.id === item.id ? item : p)) : [item, ...prev];
+    });
+    await upsertItem(item);
+  }
+
+  async function handleDeleteItem(id: string) {
+    setItems((prev) => prev.filter((p) => p.id !== id));
+    await deleteItem(id);
+  }
+
+  async function handleClearSamples() {
+    setItems((prev) => prev.filter((i) => !i.isSample));
+    await clearSampleItems();
+  }
+
+  async function handleRestoreSamples() {
+    const restored = await restoreSampleItems();
+    setItems((prev) => {
+      const existingIds = new Set(prev.map((i) => i.id));
+      const added = restored.filter((r) => !existingIds.has(r.id));
+      return [...prev, ...added];
+    });
+  }
+
+  async function handleSaveToggle(outfit: CuratedOutfit) {
+    const updated: CuratedOutfit = { ...outfit, isSaved: !outfit.isSaved };
+    setOutfits((prev) => {
+      const exists = prev.some((o) => o.id === updated.id);
+      return exists ? prev.map((o) => (o.id === updated.id ? updated : o)) : [updated, ...prev];
+    });
+    setGeneratedOutfits((prev) =>
+      prev.map((o) => (o.id === updated.id ? updated : o))
+    );
+    await upsertOutfit(updated);
+  }
+
+  async function handleUpdateOutfit(outfit: CuratedOutfit) {
+    setOutfits((prev) => {
+      const exists = prev.some((o) => o.id === outfit.id);
+      return exists ? prev.map((o) => (o.id === outfit.id ? outfit : o)) : [outfit, ...prev];
+    });
+    setGeneratedOutfits((prev) =>
+      prev.map((o) => (o.id === outfit.id ? outfit : o))
+    );
+    await upsertOutfit(outfit);
+  }
+
+  async function handleMarkWorn(outfit: CuratedOutfit) {
+    const today = new Date().toISOString().slice(0, 10);
+    const updatedOutfit: CuratedOutfit = {
+      ...outfit,
+      isSaved: true,
+      wornDates: Array.from(new Set([today, ...outfit.wornDates])),
+    };
+    await handleUpdateOutfit(updatedOutfit);
+
+    const slotIds = [
+      outfit.items.topId,
+      outfit.items.bottomId,
+      outfit.items.dressId,
+      outfit.items.outerwearId,
+      outfit.items.shoesId,
+      outfit.items.bagId,
+      ...outfit.items.jewelryIds,
+      ...outfit.items.accessoryIds,
+    ].filter(Boolean) as string[];
+
+    for (const id of slotIds) {
+      const item = itemsById.get(id);
+      if (item) {
+        await handleSaveItem({
+          ...item,
+          wearCount: item.wearCount + 1,
+          lastWornAt: today,
+        });
+      }
+    }
+  }
+
+  async function handleSaveRemixCombo(outfit: CuratedOutfit) {
+    setOutfits((prev) => [outfit, ...prev]);
+    await upsertOutfit(outfit);
+  }
+
+  async function handleAddJournal(entry: JournalEntry) {
+    setJournal((prev) => [entry, ...prev]);
+    await upsertJournalEntry(entry);
+  }
+
+  async function handleDeleteJournal(id: string) {
+    setJournal((prev) => prev.filter((e) => e.id !== id));
+    await deleteJournalEntry(id);
+  }
+
+  if (!ready) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--at-bg)] text-[var(--at-ink-muted)]">
+        <div className="flex flex-col items-center gap-3">
+          <AtelierBrandMark size={34} />
+          <span className="font-archive text-[11px] tracking-[0.2em] uppercase">
+            Opening Atelier MK
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[var(--at-bg)] atelier-grain pb-28">
+      {!profile.hasSeenWelcome && (
+        <WelcomeSplash
+          profile={profile}
+          onEnter={() => handleUpdateProfile({ ...profile, hasSeenWelcome: true })}
+        />
+      )}
+
+      {/* Top Editorial Header */}
+      <header className="sticky top-0 z-30 border-b border-[var(--at-border)] bg-[var(--at-bg)]/88 backdrop-blur-md">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-2.5 text-[var(--at-ink)]">
+            <AtelierBrandMark size={26} />
+            <div>
+              <h1 className="font-editorial text-xl sm:text-2xl font-medium tracking-tight leading-none">
+                {profile.atelierTitle}
+              </h1>
+              <p className="font-archive text-[9px] tracking-[0.18em] uppercase text-[var(--at-ink-muted)] mt-0.5">
+                Personal Wardrobe Studio
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            aria-label="Personalize and Curator Settings"
+            className="min-h-[44px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[var(--at-ink-secondary)] text-[12px] font-medium flex items-center gap-1.5 transition-colors"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--at-accent)]" strokeWidth={1.6} />
+            <span>Personalize</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="max-w-4xl mx-auto px-4 sm:px-6 pt-5">
+        {activeTab === 'atelier' && (
+          <StylistStudio
+            profile={profile}
+            items={items}
+            itemsById={itemsById}
+            generatedOutfits={generatedOutfits}
+            onSetGeneratedOutfits={setGeneratedOutfits}
+            onSaveToggle={handleSaveToggle}
+            onMarkWorn={handleMarkWorn}
+            onUpdateOutfit={handleUpdateOutfit}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+        )}
+
+        {activeTab === 'remix' && (
+          <RemixCarousel
+            profile={profile}
+            items={items}
+            onSaveCombo={handleSaveRemixCombo}
+          />
+        )}
+
+        {activeTab === 'closet' && (
+          <ClosetVault
+            profile={profile}
+            items={items}
+            onSaveItem={handleSaveItem}
+            onDeleteItem={handleDeleteItem}
+            onClearSamples={handleClearSamples}
+          />
+        )}
+
+        {activeTab === 'lookbook' && (
+          <LookbookJournal
+            profile={profile}
+            items={items}
+            itemsById={itemsById}
+            savedOutfits={savedOutfits}
+            journal={journal}
+            onSaveToggle={handleSaveToggle}
+            onMarkWorn={handleMarkWorn}
+            onUpdateOutfit={handleUpdateOutfit}
+            onAddJournal={handleAddJournal}
+            onDeleteJournal={handleDeleteJournal}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+        )}
+      </main>
+
+      {/* Floating Bottom Thumb-Zone Navigation Bar (iOS safe-area aware) */}
+      <nav
+        aria-label="Primary Navigation"
+        className="fixed bottom-4 left-4 right-4 z-40 flex justify-center pointer-events-none"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
+        <div className="pointer-events-auto w-full max-w-md rounded-full border border-[var(--at-border-strong)] bg-[var(--at-surface)]/92 backdrop-blur-md shadow-[0_12px_36px_rgba(36,29,26,0.10)] p-1.5 grid grid-cols-4 gap-1">
+          {[
+            { id: 'atelier', label: 'Atelier', icon: Sparkles },
+            { id: 'remix', label: 'Remix', icon: Shuffle },
+            { id: 'closet', label: 'Closet', icon: Shirt },
+            { id: 'lookbook', label: 'Lookbook', icon: BookOpen },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as TabId)}
+                className={`min-h-[48px] rounded-full flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors duration-200 ${
+                  active
+                    ? 'bg-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                    : 'text-[var(--at-ink-secondary)] hover:text-[var(--at-ink)]'
+                }`}
+              >
+                <Icon className="w-4 h-4" strokeWidth={1.6} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Settings & Brother's Curator Console */}
+      <AnimatePresence>
+        {showSettings && (
+          <CuratorSettingsSheet
+            profile={profile}
+            onUpdateProfile={handleUpdateProfile}
+            onRestoreBackup={reloadAll}
+            onRestoreSamples={handleRestoreSamples}
+            onClose={() => setShowSettings(false)}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -1,0 +1,687 @@
+'use client';
+
+import { useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  Camera,
+  Heart,
+  Loader2,
+  Plus,
+  Scissors,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { CATEGORY_LABELS } from '@/lib/fashion-brain';
+import { processUploadedImage, removeBackgroundSafely } from '@/lib/image-utils';
+import type {
+  AtelierProfile,
+  ClothingCategory,
+  FormalityLevel,
+  MetalTone,
+  WardrobeItem,
+} from '@/types/atelier';
+
+interface ClosetVaultProps {
+  profile: AtelierProfile;
+  items: WardrobeItem[];
+  onSaveItem: (item: WardrobeItem) => void;
+  onDeleteItem: (id: string) => void;
+  onClearSamples: () => void;
+}
+
+const CATEGORIES: Array<'all' | ClothingCategory> = [
+  'all',
+  'tops',
+  'bottoms',
+  'dresses',
+  'outerwear',
+  'shoes',
+  'bags',
+  'jewelry',
+  'accessories',
+];
+
+export function ClosetVault({
+  profile,
+  items,
+  onSaveItem,
+  onDeleteItem,
+  onClearSamples,
+}: ClosetVaultProps) {
+  const [activeCategory, setActiveCategory] = useState<'all' | ClothingCategory>('all');
+  const [search, setSearch] = useState('');
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null);
+
+  // Add/Edit form states
+  const [draftImage, setDraftImage] = useState('');
+  const [draftThumb, setDraftThumb] = useState('');
+  const [draftHex, setDraftHex] = useState('#D6C4B8');
+  const [draftName, setDraftName] = useState('');
+  const [draftCategory, setDraftCategory] = useState<ClothingCategory>('tops');
+  const [draftSubCategory, setDraftSubCategory] = useState('Blouse');
+  const [draftColors, setDraftColors] = useState('Cream');
+  const [draftFabric, setDraftFabric] = useState('Cotton');
+  const [draftMetal, setDraftMetal] = useState<MetalTone>('none');
+  const [draftFormality, setDraftFormality] = useState<FormalityLevel>('smart-casual');
+  const [draftWarmth, setDraftWarmth] = useState<1 | 2 | 3 | 4 | 5>(2);
+  const [draftFitNotes, setDraftFitNotes] = useState('');
+  const [cutoutBusy, setCutoutBusy] = useState<string | null>(null);
+  const [tagBusy, setTagBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const hasSamples = useMemo(() => items.some((i) => i.isSample), [items]);
+
+  const filteredItems = useMemo(() => {
+    return items.filter((item) => {
+      if (activeCategory !== 'all' && item.category !== activeCategory) return false;
+      if (onlyFavorites && !item.favorite) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        const hay = `${item.name} ${item.subCategory} ${item.fabric} ${item.colors.join(' ')} ${item.archiveCode}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [items, activeCategory, onlyFavorites, search]);
+
+  function openNewModal() {
+    setEditingItem(null);
+    setDraftImage('');
+    setDraftThumb('');
+    setDraftHex('#C9A89C');
+    setDraftName('');
+    setDraftCategory(activeCategory === 'all' ? 'tops' : activeCategory);
+    setDraftSubCategory('Blouse');
+    setDraftColors('Warm Cream');
+    setDraftFabric('Cotton');
+    setDraftMetal('none');
+    setDraftFormality('smart-casual');
+    setDraftWarmth(2);
+    setDraftFitNotes('');
+    setStatusMessage(null);
+    setShowAddModal(true);
+  }
+
+  function openEditModal(item: WardrobeItem) {
+    setEditingItem(item);
+    setDraftImage(item.imageDataUrl);
+    setDraftThumb(item.thumbnailDataUrl);
+    setDraftHex(item.primaryHex);
+    setDraftName(item.name);
+    setDraftCategory(item.category);
+    setDraftSubCategory(item.subCategory);
+    setDraftColors(item.colors.join(', '));
+    setDraftFabric(item.fabric);
+    setDraftMetal(item.metalTone);
+    setDraftFormality(item.formality);
+    setDraftWarmth(item.warmth);
+    setDraftFitNotes(item.fitNotes);
+    setStatusMessage(null);
+    setShowAddModal(true);
+  }
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      setStatusMessage('Optimizing photo for iPhone memory...');
+      const processed = await processUploadedImage(file, 1024);
+      setDraftImage(processed.fullDataUrl);
+      setDraftThumb(processed.thumbDataUrl);
+      setDraftHex(processed.dominantHex);
+      setStatusMessage('Photo ready. Tap Auto-Tag or Remove Background below.');
+    } catch {
+      setStatusMessage('Could not read this image format. Try JPEG or PNG.');
+    }
+    e.target.value = '';
+  }
+
+  async function handleRemoveBackground() {
+    if (!draftImage) return;
+    try {
+      setCutoutBusy('Preparing...');
+      const res = await removeBackgroundSafely(draftImage, (msg) => setCutoutBusy(msg));
+      setDraftImage(res.cutoutDataUrl);
+      setDraftThumb(res.thumbDataUrl);
+      setStatusMessage('Clean transparent cutout ready.');
+    } catch {
+      setStatusMessage(
+        'In-browser cutout paused on this device. Tip: In iPhone Photos, long-press the item -> Copy -> upload PNG!'
+      );
+    } finally {
+      setCutoutBusy(null);
+    }
+  }
+
+  async function handleAutoTag() {
+    if (!draftImage) return;
+    try {
+      setTagBusy(true);
+      setStatusMessage(`${profile.stylistName} is inspecting texture & silhouette...`);
+      const res = await fetch('/api/tag-item', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageDataUrl: draftThumb || draftImage,
+          apiKeyOverride: profile.geminiApiKeyOverride,
+        }),
+      });
+      const data = await res.json();
+      if (data.fallback || !data.tags) {
+        setStatusMessage(
+          data.reason || 'Gemini key not set yet—pick category and name manually below.'
+        );
+        return;
+      }
+      const t = data.tags;
+      if (t.name) setDraftName(String(t.name));
+      if (t.category) setDraftCategory(t.category);
+      if (t.subCategory) setDraftSubCategory(String(t.subCategory));
+      if (Array.isArray(t.colors) && t.colors.length) setDraftColors(t.colors.join(', '));
+      if (t.primaryHex) setDraftHex(String(t.primaryHex));
+      if (t.fabric) setDraftFabric(String(t.fabric));
+      if (t.metalTone) setDraftMetal(t.metalTone);
+      if (t.formality) setDraftFormality(t.formality);
+      if (t.warmth) setDraftWarmth(Math.min(5, Math.max(1, Number(t.warmth))) as 1 | 2 | 3 | 4 | 5);
+      if (t.fitNotes) setDraftFitNotes(String(t.fitNotes));
+      setStatusMessage(`${profile.stylistName} tagged this piece automatically.`);
+    } catch {
+      setStatusMessage('Auto-tag unavailable offline; fill in quick details below.');
+    } finally {
+      setTagBusy(false);
+    }
+  }
+
+  function handleSaveForm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!draftImage || !draftName.trim()) return;
+
+    const nextNumber = items.length + 1;
+    const item: WardrobeItem = {
+      id: editingItem?.id ?? `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: draftName.trim(),
+      category: draftCategory,
+      subCategory: draftSubCategory.trim() || CATEGORY_LABELS[draftCategory],
+      colors: draftColors
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean),
+      primaryHex: draftHex,
+      fabric: draftFabric.trim() || 'Cotton',
+      metalTone: draftMetal,
+      formality: draftFormality,
+      seasons: editingItem?.seasons ?? ['all-season'],
+      warmth: draftWarmth,
+      fitNotes: draftFitNotes.trim(),
+      imageDataUrl: draftImage,
+      thumbnailDataUrl: draftThumb || draftImage,
+      wearCount: editingItem?.wearCount ?? 0,
+      lastWornAt: editingItem?.lastWornAt,
+      favorite: editingItem?.favorite ?? false,
+      isSample: false,
+      archiveCode:
+        editingItem?.archiveCode ?? `MK-${String(nextNumber).padStart(3, '0')}`,
+      createdAt: editingItem?.createdAt ?? new Date().toISOString(),
+    };
+
+    onSaveItem(item);
+    setShowAddModal(false);
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Header + Upload CTA */}
+      <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5 flex items-center justify-between gap-3">
+        <div>
+          <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)]">
+            Wardrobe &amp; Jewelry Vault
+          </p>
+          <h2 className="font-editorial text-2xl sm:text-3xl font-medium text-[var(--at-ink)]">
+            {items.length} Archived Pieces
+          </h2>
+        </div>
+
+        <button
+          type="button"
+          onClick={openNewModal}
+          className="min-h-[46px] px-4 rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[13px] font-medium flex items-center gap-2 transition-colors"
+        >
+          <Plus className="w-4 h-4" strokeWidth={1.6} />
+          <span>Add Piece</span>
+        </button>
+      </div>
+
+      {/* Optional Sample Notice */}
+      {hasSamples && (
+        <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[12px] text-[var(--at-ink-secondary)]">
+            Starter illustrated pieces are loaded so you can try everything right away.
+          </p>
+          <button
+            type="button"
+            onClick={onClearSamples}
+            className="text-[12px] font-medium underline underline-offset-4 text-[var(--at-accent)]"
+          >
+            Clear starter pieces
+          </button>
+        </div>
+      )}
+
+      {/* Search + Favorites */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 relative">
+          <Search
+            className="w-4 h-4 text-[var(--at-ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2"
+            strokeWidth={1.5}
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search linen, pearls, loafers, roseclay..."
+            className="w-full min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] pl-10 pr-4 text-[13px] text-[var(--at-ink)] placeholder:text-[var(--at-ink-muted)] focus:outline-none focus:border-[var(--at-accent)]"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => setOnlyFavorites((v) => !v)}
+          aria-label="Filter favorites"
+          className={`min-h-[44px] min-w-[44px] px-3.5 rounded-2xl border flex items-center justify-center gap-1.5 text-[13px] transition-colors ${
+            onlyFavorites
+              ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+              : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
+          }`}
+        >
+          <Heart className="w-4 h-4" strokeWidth={1.5} fill={onlyFavorites ? 'currentColor' : 'none'} />
+        </button>
+      </div>
+
+      {/* Category Filter Strip */}
+      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+        {CATEGORIES.map((cat) => {
+          const active = activeCategory === cat;
+          const label = cat === 'all' ? 'All' : CATEGORY_LABELS[cat];
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setActiveCategory(cat)}
+              className={`shrink-0 min-h-[40px] px-4 rounded-full border text-[12px] font-medium transition-colors ${
+                active
+                  ? 'bg-[var(--at-ink)] border-[var(--at-ink)] text-[var(--at-surface)]'
+                  : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)] hover:border-[var(--at-border-strong)]'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Editorial Grid */}
+      {filteredItems.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-surface)] p-8 text-center">
+          <p className="font-editorial text-2xl text-[var(--at-ink)] mb-1">
+            Nothing here yet
+          </p>
+          <p className="text-[13px] text-[var(--at-ink-secondary)] mb-4">
+            Photograph a piece from your closet, jewelry box, or shoe rack to archive it.
+          </p>
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="min-h-[44px] px-5 rounded-2xl bg-[var(--at-accent)] text-[var(--at-accent-ink)] text-[13px] font-medium"
+          >
+            Upload Your First Piece
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+          {filteredItems.map((item) => (
+            <div
+              key={item.id}
+              onClick={() => openEditModal(item)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') openEditModal(item);
+              }}
+              className="group rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] p-3.5 flex flex-col justify-between transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-1 mb-2">
+                <span className="font-archive text-[9px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)]">
+                  {item.archiveCode}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Toggle favorite"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSaveItem({ ...item, favorite: !item.favorite });
+                  }}
+                  className="p-1.5 -mr-1.5 text-[var(--at-accent)]"
+                >
+                  <Heart
+                    className="w-3.5 h-3.5"
+                    strokeWidth={1.6}
+                    fill={item.favorite ? 'currentColor' : 'none'}
+                  />
+                </button>
+              </div>
+
+              <div className="h-32 sm:h-36 flex items-center justify-center rounded-2xl bg-[var(--at-bg)]/70 p-2 mb-2.5">
+                <img
+                  src={item.thumbnailDataUrl || item.imageDataUrl}
+                  alt={item.name}
+                  className="max-h-28 w-auto object-contain"
+                />
+              </div>
+
+              <div>
+                <p className="text-[13px] font-medium text-[var(--at-ink)] line-clamp-1">
+                  {item.name}
+                </p>
+                <div className="flex items-center justify-between gap-2 mt-1">
+                  <span className="text-[11px] text-[var(--at-ink-muted)] line-clamp-1">
+                    {item.fabric}
+                  </span>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-[var(--at-border-strong)] shrink-0"
+                    style={{ backgroundColor: item.primaryHex }}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Add / Edit Item Drawer Modal */}
+      <AnimatePresence>
+        {showAddModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-5 backdrop-blur-xs"
+          >
+            <motion.form
+              onSubmit={handleSaveForm}
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-6 max-h-[92vh] overflow-y-auto space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)]">
+                    {editingItem ? `Edit ${editingItem.archiveCode}` : 'New Archive Entry'}
+                  </p>
+                  <h3 className="font-editorial text-2xl font-medium text-[var(--at-ink)]">
+                    {editingItem ? 'Refine Piece' : 'Add to Closet'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="min-h-[44px] min-w-[44px] rounded-full border border-[var(--at-border)] flex items-center justify-center text-[var(--at-ink-secondary)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Photo Area */}
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileSelect}
+                className="hidden"
+              />
+
+              {!draftImage ? (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full h-44 rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-bg)]/80 flex flex-col items-center justify-center gap-2 text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)] transition-colors"
+                >
+                  <Camera className="w-7 h-7 text-[var(--at-accent)]" strokeWidth={1.4} />
+                  <span className="text-[13px] font-medium text-[var(--at-ink)]">
+                    Take Photo or Choose from iPhone Photos
+                  </span>
+                  <span className="text-[11px] text-[var(--at-ink-muted)]">
+                    Supports camera shots or iOS Copy-Subject PNG cutouts
+                  </span>
+                </button>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="relative h-48 rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] flex items-center justify-center p-3">
+                    <img
+                      src={draftImage}
+                      alt="Preview"
+                      className="max-h-40 w-auto object-contain"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="absolute bottom-2.5 right-2.5 min-h-[36px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] text-[11px] font-medium text-[var(--at-ink)]"
+                    >
+                      Change Photo
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(cutoutBusy)}
+                      onClick={handleRemoveBackground}
+                      className="min-h-[42px] px-3 rounded-xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 text-[12px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1.5"
+                    >
+                      {cutoutBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Scissors className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                      )}
+                      <span>{cutoutBusy ? 'Cutting...' : 'Remove Background'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={tagBusy}
+                      onClick={handleAutoTag}
+                      className="min-h-[42px] px-3 rounded-xl border border-[var(--at-border)] bg-[var(--at-accent-soft)]/70 text-[12px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1.5"
+                    >
+                      {tagBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                      )}
+                      <span>{tagBusy ? 'Reading...' : `Auto-Tag (${profile.stylistName})`}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {statusMessage && (
+                <p className="text-[12px] text-[var(--at-ink-secondary)] bg-[var(--at-surface-soft)]/80 rounded-xl px-3 py-2">
+                  {statusMessage}
+                </p>
+              )}
+
+              {/* Metadata Fields */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Piece Name
+                  </label>
+                  <input
+                    required
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder="e.g. Buttercream Linen Blazer"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={draftCategory}
+                    onChange={(e) => setDraftCategory(e.target.value as ClothingCategory)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[13px] text-[var(--at-ink)]"
+                  >
+                    {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Sub-Type
+                  </label>
+                  <input
+                    value={draftSubCategory}
+                    onChange={(e) => setDraftSubCategory(e.target.value)}
+                    placeholder="Blouse, Loafers, Earrings..."
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Fabric / Material
+                  </label>
+                  <input
+                    value={draftFabric}
+                    onChange={(e) => setDraftFabric(e.target.value)}
+                    placeholder="Silk, Ribbed Knit, Pearl..."
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Color &amp; Swatch
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={draftHex}
+                      onChange={(e) => setDraftHex(e.target.value)}
+                      className="h-11 w-11 rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] p-1 shrink-0"
+                    />
+                    <input
+                      value={draftColors}
+                      onChange={(e) => setDraftColors(e.target.value)}
+                      placeholder="Dusty Rose"
+                      className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[13px] text-[var(--at-ink)]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Formality
+                  </label>
+                  <select
+                    value={draftFormality}
+                    onChange={(e) => setDraftFormality(e.target.value as FormalityLevel)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[13px] text-[var(--at-ink)]"
+                  >
+                    <option value="lounge">Lounge</option>
+                    <option value="casual">Casual</option>
+                    <option value="smart-casual">Smart Casual</option>
+                    <option value="tailored">Tailored</option>
+                    <option value="evening">Evening</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Metal / Hardware
+                  </label>
+                  <select
+                    value={draftMetal}
+                    onChange={(e) => setDraftMetal(e.target.value as MetalTone)}
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[13px] text-[var(--at-ink)]"
+                  >
+                    <option value="none">None</option>
+                    <option value="gold">Warm Gold</option>
+                    <option value="pearl">Pearl</option>
+                    <option value="silver">Cool Silver</option>
+                    <option value="rose-gold">Rose Gold</option>
+                    <option value="mixed">Mixed</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Warmth Level ({draftWarmth}/5)
+                  </label>
+                  <input
+                    type="range"
+                    min={1}
+                    max={5}
+                    value={draftWarmth}
+                    onChange={(e) =>
+                      setDraftWarmth(Number(e.target.value) as 1 | 2 | 3 | 4 | 5)
+                    }
+                    className="w-full accent-[var(--at-accent)]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Personal Fit / Styling Note
+                  </label>
+                  <input
+                    value={draftFitNotes}
+                    onChange={(e) => setDraftFitNotes(e.target.value)}
+                    placeholder="e.g. Great tucked into high-rise trousers"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 pt-2">
+                {editingItem && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDeleteItem(editingItem.id);
+                      setShowAddModal(false);
+                    }}
+                    aria-label="Delete piece"
+                    className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-border)] text-[var(--at-danger)] hover:bg-[var(--at-accent-soft)] flex items-center justify-center"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!draftImage || !draftName.trim()}
+                  className="flex-1 min-h-[48px] rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[14px] font-medium disabled:opacity-45"
+                >
+                  {editingItem ? 'Save Changes' : 'Save to Closet'}
+                </button>
+              </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

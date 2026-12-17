@@ -1,0 +1,300 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import { BookOpen, CalendarHeart, Sparkles, Trash2 } from 'lucide-react';
+import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
+import { getPsychMoodMeta, PSYCH_MOODS } from '@/lib/fashion-brain';
+import type {
+  AtelierProfile,
+  CuratedOutfit,
+  JournalEntry,
+  PsychMoodId,
+  WardrobeItem,
+} from '@/types/atelier';
+
+interface LookbookJournalProps {
+  profile: AtelierProfile;
+  items: WardrobeItem[];
+  itemsById: Map<string, WardrobeItem>;
+  savedOutfits: CuratedOutfit[];
+  journal: JournalEntry[];
+  onSaveToggle: (outfit: CuratedOutfit) => void;
+  onMarkWorn: (outfit: CuratedOutfit) => void;
+  onUpdateOutfit: (outfit: CuratedOutfit) => void;
+  onAddJournal: (entry: JournalEntry) => void;
+  onDeleteJournal: (id: string) => void;
+  onOpenSettings: () => void;
+}
+
+export function LookbookJournal({
+  profile,
+  items,
+  itemsById,
+  savedOutfits,
+  journal,
+  onSaveToggle,
+  onMarkWorn,
+  onUpdateOutfit,
+  onAddJournal,
+  onDeleteJournal,
+  onOpenSettings,
+}: LookbookJournalProps) {
+  const [subTab, setSubTab] = useState<'looks' | 'journal' | 'insights'>('looks');
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteMood, setNoteMood] = useState<PsychMoodId>('quiet-focus');
+  const [noteReflection, setNoteReflection] = useState('');
+  const [feelingScore, setFeelingScore] = useState<1 | 2 | 3 | 4 | 5>(4);
+
+  const insights = useMemo(() => {
+    const sortedByWear = [...items].sort((a, b) => b.wearCount - a.wearCount);
+    const mostLoved = sortedByWear.slice(0, 4);
+    const unwornGems = items.filter((i) => i.wearCount === 0).slice(0, 4);
+    return { mostLoved, unwornGems };
+  }, [items]);
+
+  function handleLogReflection(e: React.FormEvent) {
+    e.preventDefault();
+    if (!noteReflection.trim()) return;
+    const entry: JournalEntry = {
+      id: `j_${Date.now()}`,
+      date: new Date().toISOString().slice(0, 10),
+      outfitTitle: noteTitle.trim() || 'Daily Look',
+      psychMood: noteMood,
+      feelingScore,
+      reflection: noteReflection.trim(),
+      createdAt: new Date().toISOString(),
+    };
+    onAddJournal(entry);
+    setNoteTitle('');
+    setNoteReflection('');
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Sub-navigation */}
+      <div className="flex items-center gap-1.5 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] p-1.5">
+        {[
+          { id: 'looks', label: `Lookbook (${savedOutfits.length})`, icon: BookOpen },
+          { id: 'journal', label: 'Journal', icon: CalendarHeart },
+          { id: 'insights', label: 'Insights', icon: Sparkles },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id as typeof subTab)}
+              className={`flex-1 min-h-[42px] rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                active
+                  ? 'bg-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                  : 'text-[var(--at-ink-secondary)]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {subTab === 'looks' && (
+        <div className="space-y-5">
+          {savedOutfits.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-surface)] p-8 text-center">
+              <p className="font-editorial text-2xl text-[var(--at-ink)] mb-1">
+                Your Lookbook is waiting
+              </p>
+              <p className="text-[13px] text-[var(--at-ink-secondary)]">
+                Bookmark any curated look from {profile.stylistName} or save a Remix combo to
+                build your personal magazine archive.
+              </p>
+            </div>
+          ) : (
+            savedOutfits.map((outfit) => (
+              <OutfitSpreadCard
+                key={outfit.id}
+                outfit={outfit}
+                itemsById={itemsById}
+                profile={profile}
+                onSaveToggle={onSaveToggle}
+                onMarkWorn={onMarkWorn}
+                onUpdateOutfit={onUpdateOutfit}
+                onUploadBodyPhotoNeeded={onOpenSettings}
+              />
+            ))
+          )}
+        </div>
+      )}
+
+      {subTab === 'journal' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleLogReflection}
+            className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5 space-y-3.5"
+          >
+            <div>
+              <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)]">
+                Enclothed Reflection
+              </p>
+              <h3 className="font-editorial text-2xl font-medium text-[var(--at-ink)]">
+                How did your outfit make you feel today?
+              </h3>
+            </div>
+
+            <input
+              value={noteTitle}
+              onChange={(e) => setNoteTitle(e.target.value)}
+              placeholder="What you wore (e.g. Roseclay cardigan + espresso trousers)"
+              className="w-full min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+            />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <select
+                value={noteMood}
+                onChange={(e) => setNoteMood(e.target.value as PsychMoodId)}
+                className="min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[13px] text-[var(--at-ink)]"
+              >
+                {PSYCH_MOODS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center justify-between rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 min-h-[44px]">
+                <span className="text-[12px] text-[var(--at-ink-secondary)]">Ease &amp; Poise</span>
+                <div className="flex items-center gap-1">
+                  {([1, 2, 3, 4, 5] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setFeelingScore(n)}
+                      className={`w-7 h-7 rounded-full text-[11px] font-medium transition-colors ${
+                        feelingScore >= n
+                          ? 'bg-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                          : 'bg-[var(--at-surface-soft)] text-[var(--at-ink-muted)]'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <textarea
+              rows={2}
+              required
+              value={noteReflection}
+              onChange={(e) => setNoteReflection(e.target.value)}
+              placeholder="e.g. Felt grounded and unhurried during my seminar..."
+              className="w-full rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 py-2.5 text-[13px] text-[var(--at-ink)] resize-none"
+            />
+
+            <button
+              type="submit"
+              className="w-full min-h-[46px] rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[13px] font-medium"
+            >
+              Save Reflection
+            </button>
+          </form>
+
+          <div className="space-y-3">
+            {journal.map((entry) => (
+              <div
+                key={entry.id}
+                className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-4 flex items-start justify-between gap-3"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 mb-1">
+                    <span className="font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)]">
+                      {entry.date}
+                    </span>
+                    <span className="font-archive text-[10px] uppercase tracking-[0.14em] px-2 py-0.5 rounded-full bg-[var(--at-accent-soft)] text-[var(--at-accent)]">
+                      {getPsychMoodMeta(entry.psychMood).shortLabel} · {entry.feelingScore}/5
+                    </span>
+                  </div>
+                  <p className="font-editorial text-xl text-[var(--at-ink)]">
+                    {entry.outfitTitle}
+                  </p>
+                  <p className="text-[13px] text-[var(--at-ink-secondary)] mt-1 leading-relaxed">
+                    {entry.reflection}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onDeleteJournal(entry.id)}
+                  aria-label="Delete reflection"
+                  className="p-2 text-[var(--at-ink-muted)] hover:text-[var(--at-danger)]"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'insights' && (
+        <div className="space-y-4">
+          <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5">
+            <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)] mb-1">
+              Signature Rotation
+            </p>
+            <h3 className="font-editorial text-2xl text-[var(--at-ink)] mb-3">
+              Most Reached-For Pieces
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {insights.mostLoved.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/60 p-3 text-center"
+                >
+                  <img
+                    src={item.thumbnailDataUrl || item.imageDataUrl}
+                    alt={item.name}
+                    className="h-20 mx-auto object-contain mb-2"
+                  />
+                  <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
+                    {item.name}
+                  </p>
+                  <p className="font-archive text-[10px] text-[var(--at-ink-muted)] mt-0.5">
+                    Worn {item.wearCount}x
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5">
+            <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-gold)] mb-1">
+              Waiting To Be Styled
+            </p>
+            <h3 className="font-editorial text-2xl text-[var(--at-ink)] mb-3">
+              Unworn Gems in Your Archive
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {insights.unwornGems.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/60 p-3 text-center"
+                >
+                  <img
+                    src={item.thumbnailDataUrl || item.imageDataUrl}
+                    alt={item.name}
+                    className="h-20 mx-auto object-contain mb-2"
+                  />
+                  <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
+                    {item.name}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

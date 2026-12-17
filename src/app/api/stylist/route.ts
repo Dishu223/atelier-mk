@@ -1,0 +1,178 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  buildStylistSystemPrompt,
+  generateLocalStyledOutfits,
+  getPsychMoodMeta,
+} from '@/lib/fashion-brain';
+import { generateGeminiJson } from '@/lib/gemini-client';
+import type {
+  CuratedOutfit,
+  MetalTone,
+  OutfitSlotMap,
+  PsychMoodId,
+  WardrobeItem,
+} from '@/types/atelier';
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const items = (body?.items ?? []) as WardrobeItem[];
+    const prompt = String(body?.prompt ?? '');
+    const mood = (body?.mood ?? 'quiet-focus') as PsychMoodId;
+    const displayName = String(body?.displayName ?? 'MK');
+    const stylistName = String(body?.stylistName ?? 'Celeste');
+    const preferredMetals = (body?.preferredMetals ?? ['gold', 'pearl']) as MetalTone[];
+    const apiKey =
+      String(body?.apiKeyOverride ?? '').trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      '';
+
+    if (!items.length) {
+      return NextResponse.json(
+        { error: 'Please add a few wardrobe items first.' },
+        { status: 400 }
+      );
+    }
+
+    const validIds = new Set(items.map((i) => i.id));
+    const filterId = (id?: string) => (id && validIds.has(id) ? id : undefined);
+    const filterIds = (ids?: string[]) =>
+      Array.isArray(ids) ? ids.filter((id) => validIds.has(id)) : [];
+
+    if (!apiKey) {
+      const outfits = generateLocalStyledOutfits({
+        items,
+        prompt,
+        mood,
+        displayName,
+        stylistName,
+        preferredMetals,
+        count: 2,
+      });
+      return NextResponse.json({ source: 'atelier-local-brain', outfits });
+    }
+
+    const systemPrompt = buildStylistSystemPrompt(
+      displayName,
+      stylistName,
+      preferredMetals
+    );
+    const moodMeta = getPsychMoodMeta(mood);
+
+    const compactWardrobe = items.map((i) => ({
+      id: i.id,
+      name: i.name,
+      category: i.category,
+      subCategory: i.subCategory,
+      colors: i.colors,
+      fabric: i.fabric,
+      metalTone: i.metalTone,
+      formality: i.formality,
+      warmth: i.warmth,
+      fitNotes: i.fitNotes,
+    }));
+
+    const userPrompt = `
+CURRENT REQUEST FROM ${displayName.toUpperCase()}:
+- Occasion / Prompt: ${prompt.trim() || moodMeta.label}
+- Chosen Enclothed Cognition State: ${moodMeta.label} (${moodMeta.cognitiveCue})
+- Local Time: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+
+AVAILABLE WARDROBE JSON (ONLY use IDs from this list):
+${JSON.stringify(compactWardrobe)}
+
+Return ONLY valid JSON of shape:
+{
+  "outfits": [
+    {
+      "title": "poetic short look name (3-6 words)",
+      "occasion": "short occasion label",
+      "stylistGreeting": "warm, caring 2-sentence greeting & personal check-in from ${stylistName} tailored to ${displayName}'s day",
+      "stylingRationale": "1-2 sentence Enclothed Cognition & occasion summary",
+      "proportionNotes": "specific explanation of silhouette & proportion balance using the chosen items",
+      "colorNotes": "specific explanation of color & texture harmony",
+      "jewelryNotes": "specific explanation of jewelry metal pairing, shoes, and bag choice",
+      "careReminder": "1 caring practical tip (weather, walking comfort, or carrying books/laptop)",
+      "items": {
+        "topId": "optional item id",
+        "bottomId": "optional item id",
+        "dressId": "optional item id (use either dressId OR topId+bottomId)",
+        "outerwearId": "optional item id",
+        "shoesId": "optional item id",
+        "bagId": "optional item id",
+        "jewelryIds": ["up to 2 jewelry ids"],
+        "accessoryIds": ["up to 1 accessory id"]
+      }
+    }
+  ]
+}
+Produce 2 distinct outfits when the wardrobe allows.`;
+
+    try {
+      const { model, json } = await generateGeminiJson({
+        apiKey,
+        systemInstruction: systemPrompt,
+        parts: [{ text: userPrompt }],
+        temperature: 0.7,
+      });
+
+      const parsed = json as { outfits?: Array<Record<string, unknown>> };
+      const rawOutfits = Array.isArray(parsed?.outfits) ? parsed.outfits : [];
+      if (rawOutfits.length === 0) {
+        throw new Error('Empty Gemini outfit response');
+      }
+
+      const validated: CuratedOutfit[] = rawOutfits.map((o, idx) => {
+        const rawSlots = (o.items ?? {}) as Partial<OutfitSlotMap>;
+        const slots: OutfitSlotMap = {
+          topId: filterId(rawSlots.topId),
+          bottomId: filterId(rawSlots.bottomId),
+          dressId: filterId(rawSlots.dressId),
+          outerwearId: filterId(rawSlots.outerwearId),
+          shoesId: filterId(rawSlots.shoesId),
+          bagId: filterId(rawSlots.bagId),
+          jewelryIds: filterIds(rawSlots.jewelryIds).slice(0, 2),
+          accessoryIds: filterIds(rawSlots.accessoryIds).slice(0, 2),
+        };
+
+        return {
+          id: `look_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: String(o.title || `Curated Look ${idx + 1}`),
+          occasion: String(o.occasion || prompt || moodMeta.label),
+          psychMood: mood,
+          stylistGreeting: String(o.stylistGreeting || ''),
+          stylingRationale: String(o.stylingRationale || ''),
+          proportionNotes: String(o.proportionNotes || ''),
+          colorNotes: String(o.colorNotes || ''),
+          jewelryNotes: String(o.jewelryNotes || ''),
+          careReminder: o.careReminder ? String(o.careReminder) : undefined,
+          items: slots,
+          isSaved: false,
+          wornDates: [],
+          createdAt: new Date().toISOString(),
+        };
+      });
+
+      return NextResponse.json({ source: model, outfits: validated });
+    } catch {
+      const outfits = generateLocalStyledOutfits({
+        items,
+        prompt,
+        mood,
+        displayName,
+        stylistName,
+        preferredMetals,
+        count: 2,
+      });
+      return NextResponse.json({
+        source: 'atelier-local-fallback',
+        outfits,
+      });
+    }
+  } catch {
+    return NextResponse.json(
+      { error: 'Unable to style right now. Try Remix Mode or check your wardrobe items.' },
+      { status: 500 }
+    );
+  }
+}
