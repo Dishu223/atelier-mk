@@ -41,7 +41,6 @@ export function OutfitSpreadCard({
   const [showTheory, setShowTheory] = useState(false);
   const [showTryOnModal, setShowTryOnModal] = useState(false);
   const [tryOnSpace, setTryOnSpace] = useState<string>('fashn-ai/fashn-vton-1.5');
-  const [tryOnTarget, setTryOnTarget] = useState<'full' | 'top' | 'bottom' | 'outer' | 'dress'>('full');
   const [tryOnStatus, setTryOnStatus] = useState<string | null>(null);
   const [tryOnLoading, setTryOnLoading] = useState(false);
   const [tryOnError, setTryOnError] = useState<string | null>(null);
@@ -63,27 +62,6 @@ export function OutfitSpreadCard({
     .map((id) => itemsById.get(id))
     .filter(Boolean) as WardrobeItem[];
 
-  const hasFullSeparates = Boolean(top && bottom);
-  const resolvedTarget =
-    tryOnTarget === 'full' && !hasFullSeparates
-      ? dress
-        ? 'dress'
-        : top
-          ? 'top'
-          : bottom
-            ? 'bottom'
-            : 'outer'
-      : tryOnTarget;
-
-  const primaryGarment =
-    resolvedTarget === 'bottom'
-      ? bottom || top || dress || outer
-      : resolvedTarget === 'outer'
-        ? outer || top || dress || bottom
-        : resolvedTarget === 'dress'
-          ? dress || top || outer || bottom
-          : top || dress || outer || bottom;
-
   const allDisplaySlots: Array<{ label: string; item: WardrobeItem; span?: string }> = [];
   if (dress) {
     allDisplaySlots.push({ label: 'One Piece', item: dress, span: 'col-span-2' });
@@ -96,6 +74,35 @@ export function OutfitSpreadCard({
   if (bag) allDisplaySlots.push({ label: 'Bag', item: bag });
   jewels.forEach((j) => allDisplaySlots.push({ label: 'Jewelry', item: j }));
   accessories.forEach((a) => allDisplaySlots.push({ label: 'Finish', item: a }));
+
+  const [selectedPieceIds, setSelectedPieceIds] = useState<string[]>(() =>
+    allDisplaySlots.map((s) => s.item.id)
+  );
+
+  function toggleTryOnPiece(id: string) {
+    setSelectedPieceIds((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
+    );
+  }
+
+  const tickedSlots = allDisplaySlots.filter((s) =>
+    selectedPieceIds.includes(s.item.id)
+  );
+  const tickedGarments = tickedSlots
+    .map((s) => s.item)
+    .filter((i) =>
+      i.category === 'dresses' ||
+      i.category === 'tops' ||
+      i.category === 'bottoms' ||
+      i.category === 'outerwear'
+    );
+  const tickedStyledWith = tickedSlots.filter(
+    (s) =>
+      s.item.category === 'shoes' ||
+      s.item.category === 'bags' ||
+      s.item.category === 'jewelry' ||
+      s.item.category === 'accessories'
+  );
 
   async function handleExportLookbook() {
     try {
@@ -165,35 +172,31 @@ export function OutfitSpreadCard({
       onUploadBodyPhotoNeeded?.();
       return;
     }
-    if (!primaryGarment) {
-      setTryOnError('Select an outfit with at least one garment first.');
+    if (tickedSlots.length === 0) {
+      setTryOnError('Tick at least one piece to preview.');
       return;
     }
 
     try {
       setTryOnLoading(true);
       setTryOnError(null);
-      const basePersonPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 700);
+      let currentPersonPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 700);
 
-      // Single-shot multi-garment generation with Nano Banana (Gemini Image)
+      // Single-shot multi-item generation with Nano Banana (clothes + shoes + bag + jewelry)
       if (tryOnSpace === 'gemini-nano-banana') {
-        setTryOnStatus('Composing full outfit + accessories with Nano Banana...');
-        const chosenItems =
-          resolvedTarget === 'full'
-            ? [top, bottom, outer, shoes, bag, ...jewels].filter(Boolean) as WardrobeItem[]
-            : [primaryGarment];
+        setTryOnStatus(`Composing ${tickedSlots.length} ticked pieces with Nano Banana...`);
         const garmentsPayload = await Promise.all(
-          chosenItems.map(async (item) => ({
-            label: item.category,
+          tickedSlots.map(async ({ label, item }) => ({
+            label,
             description: `${item.name} (${item.fabric}, ${item.colors.join(' ')})`,
             imageDataUrl: await downscaleDataUrl(item.imageDataUrl, 560),
           }))
         );
         const imageUrl = await callTryOnWithRetry({
-          personImageDataUrl: basePersonPng,
+          personImageDataUrl: currentPersonPng,
           garmentImageDataUrl: garmentsPayload[0]?.imageDataUrl || '',
           garmentDescription: outfit.title,
-          garmentCategory: primaryGarment.category,
+          garmentCategory: garmentsPayload[0]?.label || 'tops',
           space: 'gemini-nano-banana',
           garments: garmentsPayload,
         });
@@ -205,77 +208,56 @@ export function OutfitSpreadCard({
         return;
       }
 
-      // Chained 2-step Full Look (Top + Bottom) on free Hugging Face GPUs
-      if (resolvedTarget === 'full' && top && bottom) {
-        setTryOnStatus(`Step 1/2: Putting on ${top.name}...`);
-        const topPng = await downscaleDataUrl(top.imageDataUrl, 700);
-        const step1Image = await callTryOnWithRetry({
-          personImageDataUrl: basePersonPng,
-          garmentImageDataUrl: topPng,
-          garmentDescription: `${top.name}, ${top.fabric}, ${top.colors.join(' ')}`,
-          garmentCategory: top.category,
-          space: tryOnSpace,
-        });
-
-        onUpdateOutfit({
-          ...outfit,
-          isSaved: true,
-          tryOnImageUrl: step1Image,
-        });
-
-        setTryOnStatus(`Step 2/2: Pairing ${bottom.name}...`);
-        const bottomPng = await downscaleDataUrl(bottom.imageDataUrl, 700);
-        const step1Compressed = await downscaleDataUrl(step1Image, 700);
-        try {
-          const lowerEngine =
-            tryOnSpace === 'franciszzj/Leffa' || tryOnSpace === 'zhengchong/CatVTON'
-              ? tryOnSpace
-              : 'fashn-ai/fashn-vton-1.5';
-          const finalImage = await callTryOnWithRetry({
-            personImageDataUrl: step1Compressed,
-            garmentImageDataUrl: bottomPng,
-            garmentDescription: `${bottom.name}, ${bottom.fabric}, ${bottom.colors.join(' ')}`,
-            garmentCategory: 'bottoms',
-            space: lowerEngine,
-          });
-          onUpdateOutfit({
-            ...outfit,
-            isSaved: true,
-            tryOnImageUrl: finalImage,
-          });
-        } catch (step2Err) {
-          setTryOnError(
-            `Top preview saved! Bottom layer (${bottom.name}) couldn't finish because the free GPU queue was busy—tap "Bottom Only" to add the pants next (${
-              step2Err instanceof Error ? step2Err.message : 'busy'
-            }).`
-          );
-        }
+      if (tickedGarments.length === 0) {
+        setTryOnError(
+          'Free Hugging Face VTON requires at least 1 ticked garment (Top, Bottom, Dress, or Layer) — or switch engine to Nano Banana to render accessories alone.'
+        );
         return;
       }
 
-      // Single-piece try-on (Top Only, Bottom Only, Dress, or Outerwear)
-      const targetItem = primaryGarment;
-      const engineForPiece =
-        targetItem.category === 'bottoms' &&
-        (tryOnSpace === 'yisol/IDM-VTON' || tryOnSpace === 'Kwai-Kolors/Kolors-Virtual-Try-On')
-          ? 'fashn-ai/fashn-vton-1.5'
-          : tryOnSpace;
+      // Chained multi-garment Try-On for all ticked garments (e.g. Top -> Bottom -> Layer)
+      for (let idx = 0; idx < tickedGarments.length; idx++) {
+        const piece = tickedGarments[idx];
+        setTryOnStatus(
+          tickedGarments.length > 1
+            ? `Step ${idx + 1}/${tickedGarments.length}: Putting on ${piece.name}...`
+            : `Trying on ${piece.name}...`
+        );
 
-      setTryOnStatus(`Trying on ${targetItem.name}...`);
-      const garmentPng = await downscaleDataUrl(targetItem.imageDataUrl, 700);
-      const imageUrl = await callTryOnWithRetry({
-        personImageDataUrl: basePersonPng,
-        garmentImageDataUrl: garmentPng,
-        garmentDescription: `${targetItem.name}, ${targetItem.fabric}, ${targetItem.colors.join(' ')}`,
-        garmentCategory: targetItem.category,
-        space: engineForPiece,
-      });
+        const isLower = piece.category === 'bottoms';
+        const engineForPiece =
+          isLower &&
+          (tryOnSpace === 'yisol/IDM-VTON' || tryOnSpace === 'Kwai-Kolors/Kolors-Virtual-Try-On')
+            ? 'fashn-ai/fashn-vton-1.5'
+            : tryOnSpace;
 
-      onUpdateOutfit({
-        ...outfit,
-        isSaved: true,
-        tryOnImageUrl: imageUrl,
-      });
+        const garmentPng = await downscaleDataUrl(piece.imageDataUrl, 700);
+        try {
+          const stepResult = await callTryOnWithRetry({
+            personImageDataUrl: currentPersonPng,
+            garmentImageDataUrl: garmentPng,
+            garmentDescription: `${piece.name}, ${piece.fabric}, ${piece.colors.join(' ')}`,
+            garmentCategory: piece.category,
+            space: engineForPiece,
+          });
+          currentPersonPng = await downscaleDataUrl(stepResult, 700);
+          onUpdateOutfit({
+            ...outfit,
+            isSaved: true,
+            tryOnImageUrl: stepResult,
+          });
+        } catch (stepErr) {
+          if (idx > 0) {
+            setTryOnError(
+              `Saved progress so far! Could not layer ${piece.name} (${
+                stepErr instanceof Error ? stepErr.message : 'queue busy'
+              }).`
+            );
+            return;
+          }
+          throw stepErr;
+        }
+      }
     } catch (err) {
       setTryOnError(err instanceof Error ? err.message : 'Virtual Try-On busy right now.');
     } finally {
@@ -525,7 +507,7 @@ export function OutfitSpreadCard({
               initial={{ y: 36, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 36, opacity: 0 }}
-              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-6 max-h-[90vh] overflow-y-auto"
+              className="w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-6 max-h-[90vh] overflow-y-auto no-scrollbar"
             >
               <div className="flex items-center justify-between mb-4">
                 <div>
@@ -571,112 +553,64 @@ export function OutfitSpreadCard({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Piece Selector Pills */}
-                  <div className="flex flex-wrap gap-1.5">
-                    {hasFullSeparates && (
-                      <button
-                        type="button"
-                        onClick={() => setTryOnTarget('full')}
-                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
-                          resolvedTarget === 'full'
-                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
-                        }`}
-                      >
-                        Full Look (Top + Bottom)
-                      </button>
-                    )}
-                    {top && (
-                      <button
-                        type="button"
-                        onClick={() => setTryOnTarget('top')}
-                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
-                          resolvedTarget === 'top'
-                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
-                        }`}
-                      >
-                        Top Only
-                      </button>
-                    )}
-                    {bottom && (
-                      <button
-                        type="button"
-                        onClick={() => setTryOnTarget('bottom')}
-                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
-                          resolvedTarget === 'bottom'
-                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
-                        }`}
-                      >
-                        Bottom Only
-                      </button>
-                    )}
-                    {dress && (
-                      <button
-                        type="button"
-                        onClick={() => setTryOnTarget('dress')}
-                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
-                          resolvedTarget === 'dress'
-                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
-                        }`}
-                      >
-                        Dress
-                      </button>
-                    )}
-                    {outer && (
-                      <button
-                        type="button"
-                        onClick={() => setTryOnTarget('outer')}
-                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
-                          resolvedTarget === 'outer'
-                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
-                        }`}
-                      >
-                        Layer
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-2.5 text-center">
-                      <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-1.5">
-                        Your Photo
+                  {/* Tick Pieces to Include in Visual Presentation */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)]">
+                        Tick Pieces to Preview ({tickedSlots.length}/{allDisplaySlots.length})
                       </p>
-                      <img
-                        src={profile.bodyPhotoDataUrl}
-                        alt="Your reference"
-                        className="h-44 w-full object-cover rounded-xl"
-                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedPieceIds(
+                            tickedSlots.length === allDisplaySlots.length
+                              ? []
+                              : allDisplaySlots.map((s) => s.item.id)
+                          )
+                        }
+                        className="text-[11px] font-medium text-[var(--at-accent)] underline underline-offset-4"
+                      >
+                        {tickedSlots.length === allDisplaySlots.length ? 'Clear All' : 'Tick All'}
+                      </button>
                     </div>
-                    <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-2.5 text-center">
-                      <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-1.5">
-                        {resolvedTarget === 'full' ? 'Top + Bottom' : 'Featured Piece'}
-                      </p>
-                      {resolvedTarget === 'full' && top && bottom ? (
-                        <div className="h-44 grid grid-cols-2 gap-1.5 items-center">
-                          <img
-                            src={top.imageDataUrl}
-                            alt={top.name}
-                            className="max-h-40 w-full object-contain rounded-lg"
-                          />
-                          <img
-                            src={bottom.imageDataUrl}
-                            alt={bottom.name}
-                            className="max-h-40 w-full object-contain rounded-lg"
-                          />
-                        </div>
-                      ) : (
-                        primaryGarment && (
-                          <img
-                            src={primaryGarment.imageDataUrl}
-                            alt={primaryGarment.name}
-                            className="h-44 w-full object-contain rounded-xl"
-                          />
-                        )
-                      )}
+
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                      {allDisplaySlots.map(({ label, item }) => {
+                        const checked = selectedPieceIds.includes(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => toggleTryOnPiece(item.id)}
+                            className={`relative rounded-2xl border p-2 text-center transition-colors ${
+                              checked
+                                ? 'border-[var(--at-accent)] bg-[var(--at-accent-soft)]/50'
+                                : 'border-[var(--at-border)] bg-[var(--at-bg)]/50 opacity-60'
+                            }`}
+                          >
+                            <span
+                              className={`absolute top-1.5 right-1.5 w-4 h-4 rounded-full border flex items-center justify-center ${
+                                checked
+                                  ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                                  : 'border-[var(--at-border-strong)] bg-[var(--at-surface)]'
+                              }`}
+                            >
+                              {checked && <Check className="w-2.5 h-2.5" strokeWidth={2.4} />}
+                            </span>
+                            <img
+                              src={item.thumbnailDataUrl || item.imageDataUrl}
+                              alt={item.name}
+                              className="h-12 w-full object-contain mb-1"
+                            />
+                            <span className="block font-archive text-[8px] uppercase tracking-[0.12em] text-[var(--at-ink-muted)]">
+                              {label}
+                            </span>
+                            <span className="block text-[10px] font-medium text-[var(--at-ink)] line-clamp-1">
+                              {item.name}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -706,7 +640,43 @@ export function OutfitSpreadCard({
                         }}
                         className="max-h-80 mx-auto rounded-xl object-contain"
                       />
+
+                      {tickedStyledWith.length > 0 && tryOnSpace !== 'gemini-nano-banana' && (
+                        <div className="pt-2 border-t border-[var(--at-border)] text-left">
+                          <p className="font-archive text-[9px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1.5">
+                            Styled With (Shoes, Bag &amp; Jewelry)
+                          </p>
+                          <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                            {tickedStyledWith.map(({ label, item }) => (
+                              <div
+                                key={item.id}
+                                className="shrink-0 w-20 rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] p-1.5 text-center"
+                              >
+                                <img
+                                  src={item.thumbnailDataUrl || item.imageDataUrl}
+                                  alt={item.name}
+                                  className="h-10 w-full object-contain mb-1"
+                                />
+                                <p className="text-[9px] text-[var(--at-ink)] line-clamp-1">
+                                  {item.name}
+                                </p>
+                                <p className="font-archive text-[8px] text-[var(--at-ink-muted)] uppercase">
+                                  {label}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
+                  )}
+
+                  {tickedStyledWith.length > 0 && tryOnSpace !== 'gemini-nano-banana' && (
+                    <p className="text-[11px] text-[var(--at-ink-muted)] leading-relaxed">
+                      Free VTON puts clothes onto your photo and pairs your ticked shoes, bags
+                      &amp; jewelry below. Switch engine to <strong>Nano Banana</strong> to
+                      render accessories directly onto the photo.
+                    </p>
                   )}
 
                   <div className="flex flex-col gap-2">
