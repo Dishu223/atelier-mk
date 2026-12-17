@@ -1,0 +1,324 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { generateGeminiJson } from '@/lib/gemini-client';
+
+export const maxDuration = 30;
+
+function isPrivateOrBlockedHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  if (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h.endsWith('.local') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    h.startsWith('169.254.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+function extractMetaTag(html: string, attrName: string, attrVal: string): string {
+  const patterns = [
+    new RegExp(
+      `<meta[^>]+${attrName}=["']${attrVal}["'][^>]+content=["']([^"']+)["']`,
+      'i'
+    ),
+    new RegExp(
+      `<meta[^>]+content=["']([^"']+)["'][^>]+${attrName}=["']${attrVal}["']`,
+      'i'
+    ),
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m?.[1]) return decodeHtmlEntities(m[1]);
+  }
+  return '';
+}
+
+function extractJsonLdProduct(html: string): Record<string, unknown> | null {
+  const scripts = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+  for (const match of scripts) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.['@graph'])
+          ? parsed['@graph']
+          : [parsed];
+      for (const node of list) {
+        if (
+          node &&
+          typeof node === 'object' &&
+          String((node as Record<string, unknown>)['@type'] ?? '')
+            .toLowerCase()
+            .includes('product')
+        ) {
+          return node as Record<string, unknown>;
+        }
+      }
+    } catch {
+      // Ignore malformed JSON-LD blocks
+    }
+  }
+  return null;
+}
+
+function resolveAbsoluteUrl(candidate: string, base: string): string {
+  if (!candidate) return '';
+  try {
+    return new URL(candidate, base).toString();
+  } catch {
+    return '';
+  }
+}
+
+async function fetchImageAsDataUrl(imageUrl: string, referer?: string): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  base64: string;
+}> {
+  const res = await fetch(imageUrl, {
+    headers: {
+      'User-Agent':
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+      Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8',
+      ...(referer ? { Referer: referer } : {}),
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Image host returned HTTP ${res.status}`);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').split(';')[0].trim();
+  if (!contentType.startsWith('image/')) {
+    throw new Error('URL did not return a valid image');
+  }
+
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength > 8 * 1024 * 1024) {
+    throw new Error('Image is too large (>8MB)');
+  }
+
+  const base64 = Buffer.from(buf).toString('base64');
+  return {
+    dataUrl: `data:${contentType};base64,${base64}`,
+    mimeType: contentType,
+    base64,
+  };
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const rawUrl = String(body?.url ?? '').trim();
+    const apiKey =
+      String(body?.apiKeyOverride ?? '').trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      '';
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      return NextResponse.json({ error: 'Please enter a valid https:// URL.' }, { status: 400 });
+    }
+
+    if (
+      (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') ||
+      isPrivateOrBlockedHost(parsedUrl.hostname)
+    ) {
+      return NextResponse.json({ error: 'Unsupported or blocked URL host.' }, { status: 400 });
+    }
+
+    const headLikeUrl = parsedUrl.toString();
+    const res = await fetch(headLikeUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept:
+          'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+
+    if (res.status === 403 || res.status === 429 || res.status === 503) {
+      return NextResponse.json(
+        {
+          error:
+            'This store blocks automated page fetch. Tip: Long-press the product photo in Safari -> Copy Image URL or Save Photo, then upload via Bulk Photos.',
+        },
+        { status: 422 }
+      );
+    }
+
+    if (!res.ok) {
+      return NextResponse.json(
+        { error: `Could not open URL (HTTP ${res.status}).` },
+        { status: 422 }
+      );
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+    let imageResult: { dataUrl: string; mimeType: string; base64: string };
+    let pageTitle = '';
+    let pageDesc = '';
+    let jsonLdColor = '';
+    let jsonLdMaterial = '';
+
+    if (contentType.startsWith('image/')) {
+      const buf = await res.arrayBuffer();
+      const mime = contentType.split(';')[0].trim();
+      const base64 = Buffer.from(buf).toString('base64');
+      imageResult = {
+        dataUrl: `data:${mime};base64,${base64}`,
+        mimeType: mime,
+        base64,
+      };
+    } else {
+      const html = await res.text();
+      const productLd = extractJsonLdProduct(html);
+
+      const ogTitle =
+        extractMetaTag(html, 'property', 'og:title') ||
+        extractMetaTag(html, 'name', 'twitter:title');
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      pageTitle =
+        String(productLd?.name ?? '') ||
+        ogTitle ||
+        (titleMatch?.[1] ? decodeHtmlEntities(titleMatch[1]) : '');
+
+      pageDesc =
+        String(productLd?.description ?? '') ||
+        extractMetaTag(html, 'property', 'og:description') ||
+        extractMetaTag(html, 'name', 'description');
+
+      jsonLdColor = productLd?.color ? String(productLd.color) : '';
+      jsonLdMaterial = productLd?.material ? String(productLd.material) : '';
+
+      let ldImage = '';
+      if (productLd?.image) {
+        if (typeof productLd.image === 'string') ldImage = productLd.image;
+        else if (Array.isArray(productLd.image) && typeof productLd.image[0] === 'string') {
+          ldImage = productLd.image[0];
+        } else if (
+          typeof productLd.image === 'object' &&
+          typeof (productLd.image as Record<string, unknown>).url === 'string'
+        ) {
+          ldImage = String((productLd.image as Record<string, unknown>).url);
+        }
+      }
+
+      const rawImg =
+        ldImage ||
+        extractMetaTag(html, 'property', 'og:image:secure_url') ||
+        extractMetaTag(html, 'property', 'og:image') ||
+        extractMetaTag(html, 'name', 'twitter:image');
+
+      const resolvedImgUrl = resolveAbsoluteUrl(rawImg, headLikeUrl);
+      if (!resolvedImgUrl) {
+        return NextResponse.json(
+          {
+            error:
+              'No product photo found on this page. Try pasting the direct image link instead.',
+          },
+          { status: 422 }
+        );
+      }
+
+      imageResult = await fetchImageAsDataUrl(resolvedImgUrl, headLikeUrl);
+    }
+
+    // Use Gemini Flash-Lite if configured to infer structured wardrobe metadata from image + scraped info
+    let tags: Record<string, unknown> = {
+      name: pageTitle.slice(0, 60) || 'Imported Piece',
+      category: 'tops',
+      subCategory: 'Piece',
+      colors: jsonLdColor ? [jsonLdColor] : ['Neutral'],
+      primaryHex: '#CBB8AC',
+      fabric: jsonLdMaterial || 'Cotton Blend',
+      metalTone: 'none',
+      formality: 'smart-casual',
+      seasons: ['all-season'],
+      warmth: 2,
+      fitNotes: pageDesc.slice(0, 90),
+    };
+
+    if (apiKey) {
+      try {
+        const prompt = `Analyze this clothing/accessory product image and scraped store text for an editorial digital wardrobe.
+Scraped Title: ${pageTitle || 'Unknown'}
+Scraped Description: ${pageDesc.slice(0, 260) || 'None'}
+Scraped Color: ${jsonLdColor || 'Unknown'}
+Scraped Material: ${jsonLdMaterial || 'Unknown'}
+
+Return ONLY valid JSON with these exact keys:
+{
+  "name": "clean concise item title without store clutter or prices (3-6 words)",
+  "category": "one of: tops | bottoms | dresses | outerwear | shoes | bags | jewelry | accessories",
+  "subCategory": "e.g. Blouse, Cardigan, Wide-Leg Trousers, Midi Skirt, Midi Dress, Trench Coat, Loafers, Tote Bag, Earrings, Necklace, Silk Scarf",
+  "colors": ["Primary Color Name", "Secondary Color Name if visible"],
+  "primaryHex": "#RRGGBB hex color of main piece",
+  "fabric": "material (e.g. Silk, Linen, Ribbed Knit, Denim, Leather, Gold Vermeil, Pearl)",
+  "metalTone": "one of: gold | silver | rose-gold | pearl | mixed | none",
+  "formality": "one of: lounge | casual | smart-casual | tailored | evening",
+  "seasons": ["subset of: spring, summer, autumn, winter, all-season"],
+  "warmth": 1 to 5 integer,
+  "fitNotes": "one short styling/proportion note (max 14 words)"
+}`;
+
+        const { json } = await generateGeminiJson({
+          apiKey,
+          temperature: 0.2,
+          parts: [
+            { text: prompt },
+            {
+              inline_data: {
+                mime_type: imageResult.mimeType,
+                data: imageResult.base64,
+              },
+            },
+          ],
+        });
+        if (json && typeof json === 'object') {
+          tags = { ...tags, ...(json as Record<string, unknown>) };
+        }
+      } catch {
+        // Keep scraped fallback tags if Gemini fails
+      }
+    }
+
+    return NextResponse.json({
+      imageDataUrl: imageResult.dataUrl,
+      tags,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Could not import this URL. Try direct image URL or photo upload.',
+      },
+      { status: 422 }
+    );
+  }
+}

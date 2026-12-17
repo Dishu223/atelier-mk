@@ -119,6 +119,7 @@ export function OutfitSpreadCard({
           personImageDataUrl: personPng,
           garmentImageDataUrl: garmentPng,
           garmentDescription: `${primaryGarment.name}, ${primaryGarment.fabric}, ${primaryGarment.colors.join(' ')}`,
+          garmentCategory: primaryGarment.category,
           space: tryOnSpace,
           hfTokenOverride: profile.hfTokenOverride,
         }),
@@ -230,6 +231,7 @@ export function OutfitSpreadCard({
             <img
               src={outfit.tryOnImageUrl}
               alt="Virtual try-on preview"
+              onError={() => onUpdateOutfit({ ...outfit, tryOnImageUrl: undefined })}
               className="w-16 h-20 object-cover rounded-xl border border-[var(--at-border)]"
             />
             <div className="flex-1 min-w-0">
@@ -450,6 +452,12 @@ export function OutfitSpreadCard({
                       <img
                         src={outfit.tryOnImageUrl}
                         alt="Generated try-on"
+                        onError={() => {
+                          onUpdateOutfit({ ...outfit, tryOnImageUrl: undefined });
+                          setTryOnError(
+                            'Previous preview link expired. Tap Generate Try-On Image to create a permanent preview.'
+                          );
+                        }}
                         className="max-h-80 mx-auto rounded-xl object-contain"
                       />
                     </div>

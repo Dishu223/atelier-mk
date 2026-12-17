@@ -5,6 +5,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Camera,
   Heart,
+  Images,
+  Link2,
   Loader2,
   Plus,
   Scissors,
@@ -13,8 +15,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { BatchImportModal } from '@/components/BatchImportModal';
 import { CATEGORY_LABELS } from '@/lib/fashion-brain';
-import { processUploadedImage, removeBackgroundSafely } from '@/lib/image-utils';
+import {
+  downscaleDataUrl,
+  processUploadedImage,
+  removeBackgroundSafely,
+} from '@/lib/image-utils';
 import type {
   AtelierProfile,
   ClothingCategory,
@@ -27,6 +34,7 @@ interface ClosetVaultProps {
   profile: AtelierProfile;
   items: WardrobeItem[];
   onSaveItem: (item: WardrobeItem) => void;
+  onSaveItemsBatch: (items: WardrobeItem[]) => Promise<void>;
   onDeleteItem: (id: string) => void;
   onClearSamples: () => void;
 }
@@ -47,6 +55,7 @@ export function ClosetVault({
   profile,
   items,
   onSaveItem,
+  onSaveItemsBatch,
   onDeleteItem,
   onClearSamples,
 }: ClosetVaultProps) {
@@ -55,7 +64,10 @@ export function ClosetVault({
   const [onlyFavorites, setOnlyFavorites] = useState(false);
 
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showBatchModal, setShowBatchModal] = useState(false);
   const [editingItem, setEditingItem] = useState<WardrobeItem | null>(null);
+  const [quickUrl, setQuickUrl] = useState('');
+  const [urlImportBusy, setUrlImportBusy] = useState(false);
 
   // Add/Edit form states
   const [draftImage, setDraftImage] = useState('');
@@ -248,14 +260,25 @@ export function ClosetVault({
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={openNewModal}
-          className="min-h-[46px] px-4 rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[13px] font-medium flex items-center gap-2 transition-colors"
-        >
-          <Plus className="w-4 h-4" strokeWidth={1.6} />
-          <span>Add Piece</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBatchModal(true)}
+            className="min-h-[46px] px-3.5 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 hover:border-[var(--at-accent)] text-[var(--at-ink)] text-[12px] font-medium flex items-center gap-1.5 transition-colors"
+          >
+            <Images className="w-4 h-4 text-[var(--at-accent)]" strokeWidth={1.6} />
+            <span>Bulk / URLs</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openNewModal}
+            className="min-h-[46px] px-4 rounded-2xl bg-[var(--at-accent)] hover:bg-[var(--at-accent-hover)] text-[var(--at-accent-ink)] text-[13px] font-medium flex items-center gap-2 transition-colors"
+          >
+            <Plus className="w-4 h-4" strokeWidth={1.6} />
+            <span>Add Piece</span>
+          </button>
+        </div>
       </div>
 
       {/* Optional Sample Notice */}
@@ -447,19 +470,87 @@ export function ClosetVault({
               />
 
               {!draftImage ? (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full h-44 rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-bg)]/80 flex flex-col items-center justify-center gap-2 text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)] transition-colors"
-                >
-                  <Camera className="w-7 h-7 text-[var(--at-accent)]" strokeWidth={1.4} />
-                  <span className="text-[13px] font-medium text-[var(--at-ink)]">
-                    Take Photo or Choose from iPhone Photos
-                  </span>
-                  <span className="text-[11px] text-[var(--at-ink-muted)]">
-                    Supports camera shots or iOS Copy-Subject PNG cutouts
-                  </span>
-                </button>
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full h-40 rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-bg)]/80 flex flex-col items-center justify-center gap-2 text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)] transition-colors"
+                  >
+                    <Camera className="w-7 h-7 text-[var(--at-accent)]" strokeWidth={1.4} />
+                    <span className="text-[13px] font-medium text-[var(--at-ink)]">
+                      Take Photo or Choose from iPhone Photos
+                    </span>
+                    <span className="text-[11px] text-[var(--at-ink-muted)]">
+                      Supports camera shots or iOS Copy-Subject PNG cutouts
+                    </span>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 relative">
+                      <Link2 className="w-3.5 h-3.5 text-[var(--at-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={quickUrl}
+                        onChange={(e) => setQuickUrl(e.target.value)}
+                        placeholder="Or paste product / image URL..."
+                        className="w-full min-h-[42px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] pl-9 pr-3 text-[12px] text-[var(--at-ink)]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={urlImportBusy || !quickUrl.trim()}
+                      onClick={async () => {
+                        try {
+                          setUrlImportBusy(true);
+                          setStatusMessage('Fetching product photo & details...');
+                          const res = await fetch('/api/import-url', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              url: quickUrl.trim(),
+                              apiKeyOverride: profile.geminiApiKeyOverride,
+                            }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok || !data.imageDataUrl) {
+                            setStatusMessage(data.error || 'Could not import URL.');
+                            return;
+                          }
+                          const full = await downscaleDataUrl(data.imageDataUrl, 1024);
+                          const thumb = await downscaleDataUrl(data.imageDataUrl, 360);
+                          setDraftImage(full);
+                          setDraftThumb(thumb);
+                          const t = data.tags ?? {};
+                          if (t.name) setDraftName(String(t.name));
+                          if (t.category) setDraftCategory(t.category);
+                          if (t.subCategory) setDraftSubCategory(String(t.subCategory));
+                          if (Array.isArray(t.colors) && t.colors.length) {
+                            setDraftColors(t.colors.join(', '));
+                          }
+                          if (t.primaryHex) setDraftHex(String(t.primaryHex));
+                          if (t.fabric) setDraftFabric(String(t.fabric));
+                          if (t.metalTone) setDraftMetal(t.metalTone);
+                          if (t.formality) setDraftFormality(t.formality);
+                          if (t.warmth) {
+                            setDraftWarmth(
+                              Math.min(5, Math.max(1, Number(t.warmth))) as 1 | 2 | 3 | 4 | 5
+                            );
+                          }
+                          if (t.fitNotes) setDraftFitNotes(String(t.fitNotes));
+                          setQuickUrl('');
+                          setStatusMessage('Imported photo & info from URL.');
+                        } catch {
+                          setStatusMessage('Could not fetch this URL.');
+                        } finally {
+                          setUrlImportBusy(false);
+                        }
+                      }}
+                      className="min-h-[42px] px-3.5 rounded-xl border border-[var(--at-border)] bg-[var(--at-accent-soft)] text-[12px] font-medium text-[var(--at-ink)] disabled:opacity-50"
+                    >
+                      {urlImportBusy ? 'Fetching...' : 'Fetch URL'}
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div className="space-y-2.5">
                   <div className="relative h-48 rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] flex items-center justify-center p-3">
@@ -680,6 +771,17 @@ export function ClosetVault({
               </div>
             </motion.form>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showBatchModal && (
+          <BatchImportModal
+            profile={profile}
+            existingCount={items.length}
+            onSaveBatch={onSaveItemsBatch}
+            onClose={() => setShowBatchModal(false)}
+          />
         )}
       </AnimatePresence>
     </div>

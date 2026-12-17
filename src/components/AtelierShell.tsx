@@ -96,6 +96,14 @@ export function AtelierShell() {
     await upsertItem(item);
   }
 
+  async function handleSaveItemsBatch(batch: WardrobeItem[]) {
+    if (!batch.length) return;
+    setItems((prev) => [...batch, ...prev]);
+    for (const item of batch) {
+      await upsertItem(item);
+    }
+  }
+
   async function handleDeleteItem(id: string) {
     setItems((prev) => prev.filter((p) => p.id !== id));
     await deleteItem(id);
@@ -263,6 +271,7 @@ export function AtelierShell() {
             profile={profile}
             items={items}
             onSaveItem={handleSaveItem}
+            onSaveItemsBatch={handleSaveItemsBatch}
             onDeleteItem={handleDeleteItem}
             onClearSamples={handleClearSamples}
           />
