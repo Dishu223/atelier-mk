@@ -4,19 +4,23 @@ import { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Camera,
+  Droplets,
   Heart,
   Images,
+  LayoutGrid,
   Link2,
   Loader2,
+  Palette,
   Plus,
   Scissors,
   Search,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { BatchImportModal } from '@/components/BatchImportModal';
-import { CATEGORY_LABELS } from '@/lib/fashion-brain';
+import { CATEGORY_LABELS, sortItemsByColorSpectrum } from '@/lib/fashion-brain';
 import {
   downscaleDataUrl,
   processUploadedImage,
@@ -37,6 +41,7 @@ interface ClosetVaultProps {
   onSaveItemsBatch: (items: WardrobeItem[]) => Promise<void>;
   onDeleteItem: (id: string) => void;
   onClearSamples: () => void;
+  onStyleAroundItem: (itemId: string) => void;
 }
 
 const CATEGORIES: Array<'all' | ClothingCategory> = [
@@ -58,10 +63,13 @@ export function ClosetVault({
   onSaveItemsBatch,
   onDeleteItem,
   onClearSamples,
+  onStyleAroundItem,
 }: ClosetVaultProps) {
   const [activeCategory, setActiveCategory] = useState<'all' | ClothingCategory>('all');
   const [search, setSearch] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [onlyLaundry, setOnlyLaundry] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'spectrum'>('grid');
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
@@ -82,6 +90,8 @@ export function ClosetVault({
   const [draftFormality, setDraftFormality] = useState<FormalityLevel>('smart-casual');
   const [draftWarmth, setDraftWarmth] = useState<1 | 2 | 3 | 4 | 5>(2);
   const [draftFitNotes, setDraftFitNotes] = useState('');
+  const [draftInLaundry, setDraftInLaundry] = useState(false);
+  const [draftPrice, setDraftPrice] = useState('');
   const [cutoutBusy, setCutoutBusy] = useState<string | null>(null);
   const [tagBusy, setTagBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -91,9 +101,10 @@ export function ClosetVault({
   const hasSamples = useMemo(() => items.some((i) => i.isSample), [items]);
 
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
+    const base = items.filter((item) => {
       if (activeCategory !== 'all' && item.category !== activeCategory) return false;
       if (onlyFavorites && !item.favorite) return false;
+      if (onlyLaundry && !item.inLaundry) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         const hay = `${item.name} ${item.subCategory} ${item.fabric} ${item.colors.join(' ')} ${item.archiveCode}`.toLowerCase();
@@ -101,7 +112,8 @@ export function ClosetVault({
       }
       return true;
     });
-  }, [items, activeCategory, onlyFavorites, search]);
+    return viewMode === 'spectrum' ? sortItemsByColorSpectrum(base) : base;
+  }, [items, activeCategory, onlyFavorites, onlyLaundry, search, viewMode]);
 
   function openNewModal() {
     setEditingItem(null);
@@ -117,6 +129,8 @@ export function ClosetVault({
     setDraftFormality('smart-casual');
     setDraftWarmth(2);
     setDraftFitNotes('');
+    setDraftInLaundry(false);
+    setDraftPrice('');
     setStatusMessage(null);
     setShowAddModal(true);
   }
@@ -135,6 +149,8 @@ export function ClosetVault({
     setDraftFormality(item.formality);
     setDraftWarmth(item.warmth);
     setDraftFitNotes(item.fitNotes);
+    setDraftInLaundry(Boolean(item.inLaundry));
+    setDraftPrice(item.price !== undefined ? String(item.price) : '');
     setStatusMessage(null);
     setShowAddModal(true);
   }
@@ -237,6 +253,11 @@ export function ClosetVault({
       wearCount: editingItem?.wearCount ?? 0,
       lastWornAt: editingItem?.lastWornAt,
       favorite: editingItem?.favorite ?? false,
+      inLaundry: draftInLaundry,
+      price:
+        draftPrice.trim() && !Number.isNaN(Number(draftPrice))
+          ? Math.max(0, Number(draftPrice))
+          : undefined,
       isSample: false,
       archiveCode:
         editingItem?.archiveCode ?? `MK-${String(nextNumber).padStart(3, '0')}`,
@@ -316,7 +337,8 @@ export function ClosetVault({
           type="button"
           onClick={() => setOnlyFavorites((v) => !v)}
           aria-label="Filter favorites"
-          className={`min-h-[44px] min-w-[44px] px-3.5 rounded-2xl border flex items-center justify-center gap-1.5 text-[13px] transition-colors ${
+          title="Favorites"
+          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border flex items-center justify-center gap-1.5 text-[13px] transition-colors ${
             onlyFavorites
               ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
               : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
@@ -324,7 +346,58 @@ export function ClosetVault({
         >
           <Heart className="w-4 h-4" strokeWidth={1.5} fill={onlyFavorites ? 'currentColor' : 'none'} />
         </button>
+
+        <button
+          type="button"
+          onClick={() => setOnlyLaundry((v) => !v)}
+          aria-label="Filter in laundry"
+          title="In Laundry"
+          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border flex items-center justify-center gap-1.5 text-[13px] transition-colors ${
+            onlyLaundry
+              ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+              : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
+          }`}
+        >
+          <Droplets className="w-4 h-4" strokeWidth={1.5} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setViewMode((v) => (v === 'grid' ? 'spectrum' : 'grid'))}
+          aria-label="Toggle Color Spectrum view"
+          title={viewMode === 'spectrum' ? 'Grid View' : 'Color Spectrum View'}
+          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border flex items-center justify-center gap-1.5 text-[12px] font-medium transition-colors ${
+            viewMode === 'spectrum'
+              ? 'bg-[var(--at-ink)] border-[var(--at-ink)] text-[var(--at-surface)]'
+              : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
+          }`}
+        >
+          {viewMode === 'spectrum' ? (
+            <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />
+          ) : (
+            <Palette className="w-4 h-4" strokeWidth={1.5} />
+          )}
+        </button>
       </div>
+
+      {/* Color Spectrum Strip when Spectrum View is Active */}
+      {viewMode === 'spectrum' && filteredItems.length > 0 && (
+        <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] p-3.5 space-y-2">
+          <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)]">
+            Wardrobe Color Spectrum ({filteredItems.length} pieces sorted by tone &amp; hue)
+          </p>
+          <div className="flex h-5 rounded-full overflow-hidden border border-[var(--at-border)]">
+            {filteredItems.map((i) => (
+              <div
+                key={i.id}
+                style={{ backgroundColor: i.primaryHex }}
+                title={`${i.name} (${i.colors.join(', ')})`}
+                className="flex-1 min-w-[4px]"
+              />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Category Filter Strip */}
       <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
@@ -382,29 +455,54 @@ export function ClosetVault({
                 <span className="font-archive text-[9px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)]">
                   {item.archiveCode}
                 </span>
-                <button
-                  type="button"
-                  aria-label="Toggle favorite"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSaveItem({ ...item, favorite: !item.favorite });
-                  }}
-                  className="p-1.5 -mr-1.5 text-[var(--at-accent)]"
-                >
-                  <Heart
-                    className="w-3.5 h-3.5"
-                    strokeWidth={1.6}
-                    fill={item.favorite ? 'currentColor' : 'none'}
-                  />
-                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="Toggle laundry"
+                    title={item.inLaundry ? 'Mark Clean' : 'Mark In Laundry'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveItem({ ...item, inLaundry: !item.inLaundry });
+                    }}
+                    className={`p-1.5 rounded-full transition-colors ${
+                      item.inLaundry
+                        ? 'text-[var(--at-accent)] bg-[var(--at-accent-soft)]'
+                        : 'text-[var(--at-ink-muted)] hover:text-[var(--at-ink)]'
+                    }`}
+                  >
+                    <Droplets className="w-3.5 h-3.5" strokeWidth={1.6} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Toggle favorite"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSaveItem({ ...item, favorite: !item.favorite });
+                    }}
+                    className="p-1.5 -mr-1.5 text-[var(--at-accent)]"
+                  >
+                    <Heart
+                      className="w-3.5 h-3.5"
+                      strokeWidth={1.6}
+                      fill={item.favorite ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                </div>
               </div>
 
-              <div className="h-32 sm:h-36 flex items-center justify-center rounded-2xl bg-[var(--at-bg)]/70 p-2 mb-2.5">
+              <div className="relative h-32 sm:h-36 flex items-center justify-center rounded-2xl bg-[var(--at-bg)]/70 p-2 mb-2.5">
                 <img
                   src={item.thumbnailDataUrl || item.imageDataUrl}
                   alt={item.name}
-                  className="max-h-28 w-auto object-contain"
+                  className={`max-h-28 w-auto object-contain transition-opacity ${
+                    item.inLaundry ? 'opacity-45' : ''
+                  }`}
                 />
+                {item.inLaundry && (
+                  <span className="absolute bottom-1.5 left-1.5 font-archive text-[8px] uppercase tracking-[0.12em] px-2 py-0.5 rounded-full bg-[var(--at-surface)] border border-[var(--at-border)] text-[var(--at-accent)]">
+                    In Laundry
+                  </span>
+                )}
               </div>
 
               <div>
@@ -412,9 +510,17 @@ export function ClosetVault({
                   {item.name}
                 </p>
                 <div className="flex items-center justify-between gap-2 mt-1">
-                  <span className="text-[11px] text-[var(--at-ink-muted)] line-clamp-1">
-                    {item.fabric}
-                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onStyleAroundItem(item.id);
+                    }}
+                    className="text-[11px] font-medium text-[var(--at-accent)] hover:underline underline-offset-2 flex items-center gap-1"
+                  >
+                    <Wand2 className="w-3 h-3" />
+                    <span>Style Around</span>
+                  </button>
                   <span
                     className="w-2.5 h-2.5 rounded-full border border-[var(--at-border-strong)] shrink-0"
                     style={{ backgroundColor: item.primaryHex }}
@@ -733,6 +839,36 @@ export function ClosetVault({
                   />
                 </div>
 
+                <div>
+                  <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                    Price (Optional, for Cost-Per-Wear)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={draftPrice}
+                    onChange={(e) => setDraftPrice(e.target.value)}
+                    placeholder="e.g. 48"
+                    className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
+                  />
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => setDraftInLaundry((v) => !v)}
+                    className={`w-full min-h-[44px] rounded-xl border px-3 text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                      draftInLaundry
+                        ? 'bg-[var(--at-accent-soft)] border-[var(--at-accent)] text-[var(--at-ink)]'
+                        : 'border-[var(--at-border)] bg-[var(--at-bg)] text-[var(--at-ink-secondary)]'
+                    }`}
+                  >
+                    <Droplets className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                    <span>{draftInLaundry ? 'Currently In Laundry' : 'Clean & Ready'}</span>
+                  </button>
+                </div>
+
                 <div className="sm:col-span-2">
                   <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
                     Personal Fit / Styling Note
@@ -748,17 +884,31 @@ export function ClosetVault({
 
               <div className="flex items-center gap-2.5 pt-2">
                 {editingItem && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteItem(editingItem.id);
-                      setShowAddModal(false);
-                    }}
-                    aria-label="Delete piece"
-                    className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-border)] text-[var(--at-danger)] hover:bg-[var(--at-accent-soft)] flex items-center justify-center"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDeleteItem(editingItem.id);
+                        setShowAddModal(false);
+                      }}
+                      aria-label="Delete piece"
+                      className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-border)] text-[var(--at-danger)] hover:bg-[var(--at-accent-soft)] flex items-center justify-center"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = editingItem.id;
+                        setShowAddModal(false);
+                        onStyleAroundItem(id);
+                      }}
+                      className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)] text-[var(--at-ink)] text-[12px] font-medium flex items-center gap-1.5"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                      <span>Style</span>
+                    </button>
+                  </>
                 )}
 
                 <button

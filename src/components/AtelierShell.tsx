@@ -40,8 +40,17 @@ export function AtelierShell() {
   const [ready, setReady] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('atelier');
   const [showSettings, setShowSettings] = useState(false);
+  const [anchorItemId, setAnchorItemId] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'synced'>('idle');
   const pushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function handleStyleAroundItem(itemId: string) {
+    setAnchorItemId(itemId);
+    setActiveTab('atelier');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
 
   const [profile, setProfile] = useState<AtelierProfile>(DEFAULT_PROFILE);
   const [items, setItems] = useState<WardrobeItem[]>([]);
@@ -320,6 +329,9 @@ export function AtelierShell() {
             items={items}
             itemsById={itemsById}
             generatedOutfits={generatedOutfits}
+            anchorItemId={anchorItemId}
+            onClearAnchor={() => setAnchorItemId(null)}
+            onUpdateProfile={handleUpdateProfile}
             onSetGeneratedOutfits={handleSetGeneratedOutfits}
             onSaveToggle={handleSaveToggle}
             onMarkWorn={handleMarkWorn}
@@ -344,6 +356,7 @@ export function AtelierShell() {
             onSaveItemsBatch={handleSaveItemsBatch}
             onDeleteItem={handleDeleteItem}
             onClearSamples={handleClearSamples}
+            onStyleAroundItem={handleStyleAroundItem}
           />
         )}
 
@@ -359,6 +372,7 @@ export function AtelierShell() {
             onUpdateOutfit={handleUpdateOutfit}
             onAddJournal={handleAddJournal}
             onDeleteJournal={handleDeleteJournal}
+            onStyleAroundItem={handleStyleAroundItem}
             onOpenSettings={() => setShowSettings(true)}
           />
         )}

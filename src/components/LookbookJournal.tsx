@@ -1,7 +1,15 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { BookOpen, CalendarHeart, Sparkles, Trash2 } from 'lucide-react';
+import {
+  BookOpen,
+  Calendar,
+  CalendarHeart,
+  Sparkles,
+  Trash2,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
 import { getPsychMoodMeta, PSYCH_MOODS } from '@/lib/fashion-brain';
 import type {
@@ -23,6 +31,7 @@ interface LookbookJournalProps {
   onUpdateOutfit: (outfit: CuratedOutfit) => void;
   onAddJournal: (entry: JournalEntry) => void;
   onDeleteJournal: (id: string) => void;
+  onStyleAroundItem: (itemId: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -37,19 +46,46 @@ export function LookbookJournal({
   onUpdateOutfit,
   onAddJournal,
   onDeleteJournal,
+  onStyleAroundItem,
   onOpenSettings,
 }: LookbookJournalProps) {
-  const [subTab, setSubTab] = useState<'looks' | 'journal' | 'insights'>('looks');
+  const [subTab, setSubTab] = useState<'looks' | 'planner' | 'journal' | 'insights'>('looks');
   const [noteTitle, setNoteTitle] = useState('');
   const [noteMood, setNoteMood] = useState<PsychMoodId>('quiet-focus');
   const [noteReflection, setNoteReflection] = useState('');
   const [feelingScore, setFeelingScore] = useState<1 | 2 | 3 | 4 | 5>(4);
 
+  const weekDays = useMemo(() => {
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date();
+      d.setDate(d.getDate() + i);
+      const iso = d.toISOString().slice(0, 10);
+      return {
+        iso,
+        dayName:
+          i === 0
+            ? 'Today'
+            : i === 1
+              ? 'Tomorrow'
+              : d.toLocaleDateString('en-US', { weekday: 'long' }),
+        dateLabel: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      };
+    });
+  }, []);
+
   const insights = useMemo(() => {
     const sortedByWear = [...items].sort((a, b) => b.wearCount - a.wearCount);
     const mostLoved = sortedByWear.slice(0, 4);
-    const unwornGems = items.filter((i) => i.wearCount === 0).slice(0, 4);
-    return { mostLoved, unwornGems };
+    const unwornGems = items.filter((i) => i.wearCount === 0 && !i.inLaundry).slice(0, 4);
+    const pricedItems = items
+      .filter((i) => typeof i.price === 'number' && i.price > 0)
+      .map((i) => ({
+        item: i,
+        cpw: (i.price ?? 0) / Math.max(1, i.wearCount),
+      }))
+      .sort((a, b) => a.cpw - b.cpw)
+      .slice(0, 4);
+    return { mostLoved, unwornGems, pricedItems };
   }, [items]);
 
   function handleLogReflection(e: React.FormEvent) {
@@ -72,9 +108,10 @@ export function LookbookJournal({
   return (
     <div className="space-y-5">
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1.5 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] p-1.5">
+      <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] p-1.5">
         {[
-          { id: 'looks', label: `Lookbook (${savedOutfits.length})`, icon: BookOpen },
+          { id: 'looks', label: `Saved (${savedOutfits.length})`, icon: BookOpen },
+          { id: 'planner', label: 'Week', icon: Calendar },
           { id: 'journal', label: 'Journal', icon: CalendarHeart },
           { id: 'insights', label: 'Insights', icon: Sparkles },
         ].map((tab) => {
@@ -85,7 +122,7 @@ export function LookbookJournal({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id as typeof subTab)}
-              className={`flex-1 min-h-[42px] rounded-xl text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+              className={`min-h-[42px] rounded-xl text-[11px] sm:text-[12px] font-medium flex items-center justify-center gap-1 transition-colors ${
                 active
                   ? 'bg-[var(--at-accent)] text-[var(--at-accent-ink)]'
                   : 'text-[var(--at-ink-secondary)]'
@@ -116,6 +153,7 @@ export function LookbookJournal({
                 key={outfit.id}
                 outfit={outfit}
                 itemsById={itemsById}
+                allItems={items}
                 profile={profile}
                 onSaveToggle={onSaveToggle}
                 onMarkWorn={onMarkWorn}
@@ -124,6 +162,105 @@ export function LookbookJournal({
               />
             ))
           )}
+        </div>
+      )}
+
+      {subTab === 'planner' && (
+        <div className="space-y-3">
+          <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5">
+            <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)] mb-1">
+              7-Day Outfit Calendar
+            </p>
+            <h3 className="font-editorial text-2xl text-[var(--at-ink)]">
+              Week Ahead Planner
+            </h3>
+            <p className="text-[12px] text-[var(--at-ink-secondary)] mt-0.5">
+              Plan outfits for lectures, presentations, or dates so mornings take zero effort.
+            </p>
+          </div>
+
+          {weekDays.map((day) => {
+            const assigned = savedOutfits.find((o) => o.plannedDate === day.iso);
+            const previewImgs = assigned
+              ? [
+                  assigned.items.dressId,
+                  assigned.items.topId,
+                  assigned.items.bottomId,
+                  assigned.items.shoesId,
+                ]
+                  .filter(Boolean)
+                  .map((id) => itemsById.get(id!))
+                  .filter(Boolean) as WardrobeItem[]
+              : [];
+
+            return (
+              <div
+                key={day.iso}
+                className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div>
+                  <span className="font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-accent)]">
+                    {day.dateLabel}
+                  </span>
+                  <h4 className="font-editorial text-xl text-[var(--at-ink)]">
+                    {day.dayName}
+                  </h4>
+                  {assigned && (
+                    <p className="text-[13px] text-[var(--at-ink-secondary)] mt-0.5">
+                      {assigned.title}
+                    </p>
+                  )}
+                </div>
+
+                {assigned ? (
+                  <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {previewImgs.slice(0, 3).map((item) => (
+                        <img
+                          key={item.id}
+                          src={item.thumbnailDataUrl || item.imageDataUrl}
+                          alt={item.name}
+                          className="w-11 h-11 object-contain rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] p-1"
+                        />
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateOutfit({ ...assigned, plannedDate: undefined })}
+                      aria-label="Clear planned outfit"
+                      className="min-h-[38px] min-w-[38px] rounded-full border border-[var(--at-border)] flex items-center justify-center text-[var(--at-ink-muted)] hover:text-[var(--at-danger)]"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                ) : savedOutfits.length > 0 ? (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const picked = savedOutfits.find((o) => o.id === e.target.value);
+                      if (picked) {
+                        onUpdateOutfit({ ...picked, plannedDate: day.iso });
+                      }
+                    }}
+                    className="min-h-[42px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3 text-[12px] text-[var(--at-ink)]"
+                  >
+                    <option value="" disabled>
+                      Assign saved look...
+                    </option>
+                    {savedOutfits.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.title}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="text-[12px] text-[var(--at-ink-muted)]">
+                    Bookmark a look first to plan
+                  </span>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -279,20 +416,61 @@ export function LookbookJournal({
               {insights.unwornGems.map((item) => (
                 <div
                   key={item.id}
-                  className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/60 p-3 text-center"
+                  className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/60 p-3 text-center flex flex-col justify-between"
                 >
-                  <img
-                    src={item.thumbnailDataUrl || item.imageDataUrl}
-                    alt={item.name}
-                    className="h-20 mx-auto object-contain mb-2"
-                  />
-                  <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
-                    {item.name}
-                  </p>
+                  <div>
+                    <img
+                      src={item.thumbnailDataUrl || item.imageDataUrl}
+                      alt={item.name}
+                      className="h-20 mx-auto object-contain mb-2"
+                    />
+                    <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
+                      {item.name}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStyleAroundItem(item.id)}
+                    className="mt-2 min-h-[32px] w-full rounded-xl bg-[var(--at-accent-soft)] text-[11px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1"
+                  >
+                    <Wand2 className="w-3 h-3 text-[var(--at-accent)]" />
+                    <span>Style Gem</span>
+                  </button>
                 </div>
               ))}
             </div>
           </div>
+
+          {insights.pricedItems.length > 0 && (
+            <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5">
+              <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)] mb-1">
+                Mindful Wardrobe Value
+              </p>
+              <h3 className="font-editorial text-2xl text-[var(--at-ink)] mb-3">
+                Lowest Cost-Per-Wear
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {insights.pricedItems.map(({ item, cpw }) => (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/60 p-3 text-center"
+                  >
+                    <img
+                      src={item.thumbnailDataUrl || item.imageDataUrl}
+                      alt={item.name}
+                      className="h-20 mx-auto object-contain mb-2"
+                    />
+                    <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
+                      {item.name}
+                    </p>
+                    <p className="font-archive text-[10px] text-[var(--at-accent)] mt-0.5">
+                      {cpw.toFixed(2)} / wear ({item.wearCount || 0}x)
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

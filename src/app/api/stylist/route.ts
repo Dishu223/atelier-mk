@@ -1,16 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   buildStylistSystemPrompt,
+  filterAvailableItems,
   generateLocalStyledOutfits,
   getPsychMoodMeta,
 } from '@/lib/fashion-brain';
 import { generateGeminiJson } from '@/lib/gemini-client';
 import type {
+  ColorSeasonId,
   CuratedOutfit,
   MetalTone,
   OutfitSlotMap,
   PsychMoodId,
+  StylistPersonaId,
   WardrobeItem,
+  WeatherSnapshot,
 } from '@/types/atelier';
 
 export async function POST(req: NextRequest) {
@@ -22,6 +26,12 @@ export async function POST(req: NextRequest) {
     const displayName = String(body?.displayName ?? 'MK');
     const stylistName = String(body?.stylistName ?? 'Celeste');
     const preferredMetals = (body?.preferredMetals ?? ['gold', 'pearl']) as MetalTone[];
+    const colorSeason = (body?.colorSeason ?? 'auto') as ColorSeasonId;
+    const stylistPersona = (body?.stylistPersona ?? 'gentle-mentor') as StylistPersonaId;
+    const repeatProtectionDays = Number(body?.repeatProtectionDays ?? 0);
+    const anchorItemId = body?.anchorItemId ? String(body.anchorItemId) : undefined;
+    const weather = (body?.weather ?? null) as WeatherSnapshot | null;
+
     const apiKey =
       String(body?.apiKeyOverride ?? '').trim() ||
       process.env.GEMINI_API_KEY?.trim() ||
@@ -34,7 +44,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const validIds = new Set(items.map((i) => i.id));
+    const availablePool = filterAvailableItems(items, repeatProtectionDays);
+    const anchorItem = anchorItemId
+      ? items.find((i) => i.id === anchorItemId)
+      : undefined;
+    if (anchorItem && !availablePool.some((i) => i.id === anchorItem.id)) {
+      availablePool.unshift(anchorItem);
+    }
+
+    const validIds = new Set(availablePool.map((i) => i.id));
     const filterId = (id?: string) => (id && validIds.has(id) ? id : undefined);
     const filterIds = (ids?: string[]) =>
       Array.isArray(ids) ? ids.filter((id) => validIds.has(id)) : [];
@@ -47,6 +65,11 @@ export async function POST(req: NextRequest) {
         displayName,
         stylistName,
         preferredMetals,
+        colorSeason,
+        stylistPersona,
+        repeatProtectionDays,
+        anchorItemId,
+        weather,
         count: 2,
       });
       return NextResponse.json({ source: 'atelier-local-brain', outfits });
@@ -55,11 +78,13 @@ export async function POST(req: NextRequest) {
     const systemPrompt = buildStylistSystemPrompt(
       displayName,
       stylistName,
-      preferredMetals
+      preferredMetals,
+      colorSeason,
+      stylistPersona
     );
     const moodMeta = getPsychMoodMeta(mood);
 
-    const compactWardrobe = items.map((i) => ({
+    const compactWardrobe = availablePool.map((i) => ({
       id: i.id,
       name: i.name,
       category: i.category,
@@ -77,6 +102,12 @@ CURRENT REQUEST FROM ${displayName.toUpperCase()}:
 - Occasion / Prompt: ${prompt.trim() || moodMeta.label}
 - Chosen Enclothed Cognition State: ${moodMeta.label} (${moodMeta.cognitiveCue})
 - Local Time: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
+${weather ? `- Live Weather (${weather.city}): ${weather.summary}` : ''}
+${
+  anchorItem
+    ? `- MANDATORY ANCHOR PIECE: You MUST include "${anchorItem.name}" (id: "${anchorItem.id}", category: ${anchorItem.category}) in BOTH outfits and build everything else around it.`
+    : ''
+}
 
 AVAILABLE WARDROBE JSON (ONLY use IDs from this list):
 ${JSON.stringify(compactWardrobe)}
@@ -135,6 +166,27 @@ Produce 2 distinct outfits when the wardrobe allows.`;
           accessoryIds: filterIds(rawSlots.accessoryIds).slice(0, 2),
         };
 
+        // Guarantee anchor item inclusion if Gemini omitted it
+        if (anchorItem) {
+          if (anchorItem.category === 'tops') slots.topId = anchorItem.id;
+          else if (anchorItem.category === 'bottoms') slots.bottomId = anchorItem.id;
+          else if (anchorItem.category === 'dresses') slots.dressId = anchorItem.id;
+          else if (anchorItem.category === 'outerwear') slots.outerwearId = anchorItem.id;
+          else if (anchorItem.category === 'shoes') slots.shoesId = anchorItem.id;
+          else if (anchorItem.category === 'bags') slots.bagId = anchorItem.id;
+          else if (
+            anchorItem.category === 'jewelry' &&
+            !slots.jewelryIds.includes(anchorItem.id)
+          ) {
+            slots.jewelryIds = [anchorItem.id, ...slots.jewelryIds].slice(0, 2);
+          } else if (
+            anchorItem.category === 'accessories' &&
+            !slots.accessoryIds.includes(anchorItem.id)
+          ) {
+            slots.accessoryIds = [anchorItem.id];
+          }
+        }
+
         return {
           id: `look_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
           title: String(o.title || `Curated Look ${idx + 1}`),
@@ -162,6 +214,11 @@ Produce 2 distinct outfits when the wardrobe allows.`;
         displayName,
         stylistName,
         preferredMetals,
+        colorSeason,
+        stylistPersona,
+        repeatProtectionDays,
+        anchorItemId,
+        weather,
         count: 2,
       });
       return NextResponse.json({

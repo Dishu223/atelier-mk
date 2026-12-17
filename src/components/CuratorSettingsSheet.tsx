@@ -10,13 +10,15 @@ import {
   KeyRound,
   Lock,
   Palette,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Trash2,
   Upload,
-  UserRound,
   X,
 } from 'lucide-react';
+import { COLOR_SEASONS, STYLIST_PERSONAS } from '@/lib/fashion-brain';
 import { processUploadedImage } from '@/lib/image-utils';
 import {
   exportAtelierBackup,
@@ -29,7 +31,10 @@ import { ATELIER_THEMES } from '@/lib/themes';
 import type {
   AtelierBackupPayload,
   AtelierProfile,
+  ColorSeasonId,
   MetalTone,
+  ReferencePhotoProfile,
+  StylistPersonaId,
   ThemeId,
 } from '@/types/atelier';
 
@@ -85,17 +90,46 @@ export function CuratorSettingsSheet({
     onUpdateProfile({ ...profile, preferredMetals: next });
   }
 
+  const [poseLabelInput, setPoseLabelInput] = useState('Full-Body Pose');
+
+  const refPhotos: ReferencePhotoProfile[] =
+    profile.referencePhotos && profile.referencePhotos.length > 0
+      ? profile.referencePhotos
+      : profile.bodyPhotoDataUrl
+        ? [{ id: 'primary', label: 'Primary Pose', dataUrl: profile.bodyPhotoDataUrl }]
+        : [];
+
   async function handleBodyPhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const processed = await processUploadedImage(file, 960);
-      onUpdateProfile({ ...profile, bodyPhotoDataUrl: processed.fullDataUrl });
-      setStatusMsg('Personal Try-On photo updated (stored privately on device).');
+      const newEntry: ReferencePhotoProfile = {
+        id: `pose_${Date.now()}`,
+        label: poseLabelInput.trim() || `Pose ${refPhotos.length + 1}`,
+        dataUrl: processed.fullDataUrl,
+      };
+      const nextList = [newEntry, ...refPhotos].slice(0, 4);
+      onUpdateProfile({
+        ...profile,
+        bodyPhotoDataUrl: processed.fullDataUrl,
+        referencePhotos: nextList,
+      });
+      setPoseLabelInput(`Pose ${nextList.length + 1}`);
+      setStatusMsg('Personal Try-On pose added (stored privately on device).');
     } catch {
       setStatusMsg('Could not process photo. Try a standard JPEG or PNG.');
     }
     e.target.value = '';
+  }
+
+  function handleDeletePose(id: string) {
+    const nextList = refPhotos.filter((p) => p.id !== id);
+    onUpdateProfile({
+      ...profile,
+      referencePhotos: nextList,
+      bodyPhotoDataUrl: nextList[0]?.dataUrl,
+    });
   }
 
   async function handleExportBackup() {
@@ -303,15 +337,94 @@ export function CuratorSettingsSheet({
               </div>
               <div className="sm:col-span-2">
                 <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
-                  Campus / City Context
+                  City (Enables Live Weather Styling)
                 </label>
                 <input
                   value={profile.campusOrCity}
                   onChange={(e) =>
                     onUpdateProfile({ ...profile, campusOrCity: e.target.value })
                   }
+                  placeholder="e.g. Delhi, Mumbai, London, Toronto"
                   className="w-full min-h-[44px] rounded-xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px]"
                 />
+              </div>
+            </div>
+
+            {/* Stylist Persona */}
+            <div>
+              <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-2">
+                {profile.stylistName}&apos;s Voice &amp; Persona
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {STYLIST_PERSONAS.map((persona) => {
+                  const active = (profile.stylistPersona ?? 'gentle-mentor') === persona.id;
+                  return (
+                    <button
+                      key={persona.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateProfile({
+                          ...profile,
+                          stylistPersona: persona.id as StylistPersonaId,
+                        })
+                      }
+                      className={`text-left rounded-2xl border p-3 transition-colors ${
+                        active
+                          ? 'border-[var(--at-accent)] bg-[var(--at-accent-soft)]/50'
+                          : 'border-[var(--at-border)] bg-[var(--at-bg)]/60'
+                      }`}
+                    >
+                      <span className="block text-[12px] font-medium text-[var(--at-ink)]">
+                        {persona.label}
+                      </span>
+                      <span className="block text-[10px] text-[var(--at-ink-muted)] mt-0.5">
+                        {persona.tagline}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Color Season & Undertone */}
+            <div>
+              <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-2">
+                Color Season &amp; Undertone
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {COLOR_SEASONS.map((season) => {
+                  const active = (profile.colorSeason ?? 'auto') === season.id;
+                  return (
+                    <button
+                      key={season.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateProfile({
+                          ...profile,
+                          colorSeason: season.id as ColorSeasonId,
+                        })
+                      }
+                      className={`text-left rounded-2xl border p-2.5 transition-colors ${
+                        active
+                          ? 'border-[var(--at-accent)] bg-[var(--at-accent-soft)]/50'
+                          : 'border-[var(--at-border)] bg-[var(--at-bg)]/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1 mb-1">
+                        {season.swatches.map((hex, i) => (
+                          <span
+                            key={i}
+                            className="w-3 h-3 rounded-full border border-black/15"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                      <span className="block text-[12px] font-medium text-[var(--at-ink)]">
+                        {season.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -341,44 +454,66 @@ export function CuratorSettingsSheet({
               </div>
             </div>
 
-            {/* Virtual Try-On Reference Photo */}
-            <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/70 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  {profile.bodyPhotoDataUrl ? (
-                    <img
-                      src={profile.bodyPhotoDataUrl}
-                      alt="Your reference"
-                      className="w-12 h-14 object-cover rounded-xl border border-[var(--at-border)]"
-                    />
-                  ) : (
-                    <div className="w-12 h-14 rounded-xl border border-dashed border-[var(--at-border-strong)] flex items-center justify-center text-[var(--at-ink-muted)]">
-                      <UserRound className="w-5 h-5" />
-                    </div>
-                  )}
-                  <div>
-                    <p className="text-[13px] font-medium text-[var(--at-ink)]">
-                      Virtual Try-On Reference Photo
-                    </p>
-                    <p className="text-[11px] text-[var(--at-ink-muted)]">
-                      Clear front/mirror full-body photo for &ldquo;Visualize on Me&rdquo;
-                    </p>
-                  </div>
-                </div>
+            {/* Multi-Reference Virtual Try-On Poses */}
+            <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/70 p-4 space-y-3">
+              <div>
+                <p className="text-[13px] font-medium text-[var(--at-ink)]">
+                  Virtual Try-On Reference Poses ({refPhotos.length}/4)
+                </p>
+                <p className="text-[11px] text-[var(--at-ink-muted)]">
+                  Save multiple poses (mirror, standing, purse pose) and switch anytime in Try-On.
+                </p>
+              </div>
 
+              {refPhotos.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {refPhotos.map((pose) => (
+                    <div
+                      key={pose.id}
+                      className="relative rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] p-1.5 text-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePose(pose.id)}
+                        aria-label={`Remove ${pose.label}`}
+                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[var(--at-surface)] border border-[var(--at-border)] flex items-center justify-center text-[var(--at-danger)]"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                      <img
+                        src={pose.dataUrl}
+                        alt={pose.label}
+                        className="w-full h-24 object-cover rounded-lg mb-1"
+                      />
+                      <p className="text-[10px] font-medium text-[var(--at-ink)] truncate">
+                        {pose.label}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <input
+                ref={bodyPhotoRef}
+                type="file"
+                accept="image/*"
+                onChange={handleBodyPhotoUpload}
+                className="hidden"
+              />
+              <div className="flex items-center gap-2">
                 <input
-                  ref={bodyPhotoRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleBodyPhotoUpload}
-                  className="hidden"
+                  value={poseLabelInput}
+                  onChange={(e) => setPoseLabelInput(e.target.value)}
+                  placeholder="Pose label (e.g. Mirror Full-Body)"
+                  className="flex-1 min-h-[40px] rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] px-3 text-[12px]"
                 />
                 <button
                   type="button"
                   onClick={() => bodyPhotoRef.current?.click()}
-                  className="min-h-[40px] px-3.5 rounded-xl border border-[var(--at-border)] bg-[var(--at-surface)] text-[12px] font-medium"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[var(--at-accent)] text-[var(--at-accent-ink)] text-[12px] font-medium flex items-center gap-1"
                 >
-                  {profile.bodyPhotoDataUrl ? 'Replace' : 'Upload'}
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Pose</span>
                 </button>
               </div>
             </div>

@@ -39,6 +39,38 @@ export type ThemeId =
   | 'warm-oat'
   | 'moonlit-espresso';
 
+export type ColorSeasonId =
+  | 'auto'
+  | 'soft-autumn'
+  | 'warm-autumn'
+  | 'deep-autumn'
+  | 'warm-spring'
+  | 'light-spring'
+  | 'cool-summer'
+  | 'cool-winter'
+  | 'deep-winter';
+
+export type StylistPersonaId =
+  | 'gentle-mentor'
+  | 'vogue-editor'
+  | 'best-friend';
+
+export interface ReferencePhotoProfile {
+  id: string;
+  label: string;
+  dataUrl: string;
+}
+
+export interface WeatherSnapshot {
+  city: string;
+  tempC: number;
+  feelsLikeC: number;
+  condition: string;
+  windKmh: number;
+  isRainy: boolean;
+  summary: string;
+}
+
 export interface WardrobeItem {
   id: string;
   name: string;
@@ -57,6 +89,8 @@ export interface WardrobeItem {
   wearCount: number;
   lastWornAt?: string;
   favorite: boolean;
+  inLaundry?: boolean;
+  price?: number;
   isSample?: boolean;
   archiveCode: string;
   createdAt: string;
@@ -73,6 +107,14 @@ export interface OutfitSlotMap {
   accessoryIds: string[];
 }
 
+export interface CanvasTransform {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  zIndex: number;
+}
+
 export interface CuratedOutfit {
   id: string;
   title: string;
@@ -86,10 +128,8 @@ export interface CuratedOutfit {
   careReminder?: string;
   items: OutfitSlotMap;
   tryOnImageUrl?: string;
-  canvasLayout?: Record<
-    string,
-    { x: number; y: number; scale: number; rotation: number; zIndex: number }
-  >;
+  canvasLayout?: Record<string, CanvasTransform>;
+  plannedDate?: string;
   isSaved: boolean;
   wornDates: string[];
   journalNote?: string;
@@ -117,7 +157,11 @@ export interface AtelierProfile {
   themeId: ThemeId;
   preferredMetals: MetalTone[];
   campusOrCity: string;
+  colorSeason?: ColorSeasonId;
+  stylistPersona?: StylistPersonaId;
+  repeatProtectionDays?: number;
   bodyPhotoDataUrl?: string;
+  referencePhotos?: ReferencePhotoProfile[];
   curatorPin: string;
   geminiApiKeyOverride?: string;
   hfTokenOverride?: string;

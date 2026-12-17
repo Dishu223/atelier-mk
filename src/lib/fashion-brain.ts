@@ -1,12 +1,159 @@
 import type {
   ClothingCategory,
+  ColorSeasonId,
   CuratedOutfit,
   FormalityLevel,
   MetalTone,
   OutfitSlotMap,
   PsychMoodId,
+  StylistPersonaId,
   WardrobeItem,
+  WeatherSnapshot,
 } from '@/types/atelier';
+
+export const COLOR_SEASONS: Array<{
+  id: ColorSeasonId;
+  label: string;
+  guidance: string;
+  swatches: string[];
+}> = [
+  {
+    id: 'auto',
+    label: 'Neutral / Balanced',
+    guidance: 'Harmonizes across warm buttercreams, roseclays, and crisp neutrals.',
+    swatches: ['#FAF5EE', '#B57B72', '#42332C', '#738775'],
+  },
+  {
+    id: 'soft-autumn',
+    label: 'Soft Autumn',
+    guidance: 'Muted, warm-neutral earth tones: dusty roseclay, oatmeal, sage, cocoa, antique gold.',
+    swatches: ['#DECBB5', '#B57B72', '#738775', '#6F4634'],
+  },
+  {
+    id: 'warm-autumn',
+    label: 'Warm Autumn',
+    guidance: 'Rich terracotta, camel, warm espresso, olive, and brushed gold.',
+    swatches: ['#C67B5C', '#D1BFA7', '#46362E', '#B38E56'],
+  },
+  {
+    id: 'deep-autumn',
+    label: 'Deep Autumn',
+    guidance: 'Deep plum, espresso, warm burgundy, dark olive, and burnished brass.',
+    swatches: ['#4B303A', '#3B261C', '#8C5B55', '#B08D57'],
+  },
+  {
+    id: 'warm-spring',
+    label: 'Warm Spring',
+    guidance: 'Luminous buttercream, peach-coral, camel, warm ivory, and bright gold.',
+    swatches: ['#F3E8D6', '#D49A89', '#D1BFA7', '#C9A86A'],
+  },
+  {
+    id: 'light-spring',
+    label: 'Light Spring',
+    guidance: 'Airy ivory, buttermilk, soft blush, warm champagne, and delicate pearls.',
+    swatches: ['#FAF6EE', '#E8D2CA', '#DECBB5', '#EFEAE0'],
+  },
+  {
+    id: 'cool-summer',
+    label: 'Cool Summer',
+    guidance: 'Dusty mauve, slate blue, soft dove grey, rosewater, and cool silver or pearl.',
+    swatches: ['#A8746E', '#68768A', '#D6D4D0', '#EFEAE0'],
+  },
+  {
+    id: 'cool-winter',
+    label: 'Cool Winter',
+    guidance: 'Crisp alabaster, charcoal, cool plum, sapphire, and sleek silver.',
+    swatches: ['#FAF6EE', '#241D1A', '#564760', '#C0C5CE'],
+  },
+  {
+    id: 'deep-winter',
+    label: 'Deep Winter',
+    guidance: 'High-contrast espresso/black, stark ivory, wine, and crisp silver or pearl.',
+    swatches: ['#1C1B19', '#FAF6EE', '#6D2E3B', '#D5D8DC'],
+  },
+];
+
+export const STYLIST_PERSONAS: Array<{
+  id: StylistPersonaId;
+  label: string;
+  tagline: string;
+  directive: string;
+}> = [
+  {
+    id: 'gentle-mentor',
+    label: 'Gentle Mentor',
+    tagline: 'Warm, grounding, psychology-first care',
+    directive:
+      'Speak warmly, calmly, and thoughtfully like an attentive atelier mentor who cares about how she feels mentally and physically.',
+  },
+  {
+    id: 'vogue-editor',
+    label: 'Crisp Vogue Editor',
+    tagline: 'Architectural, incisive, editorial authority',
+    directive:
+      'Speak with crisp, poetic fashion-magazine precision—focus sharply on silhouette tension, proportion, and editorial polish.',
+  },
+  {
+    id: 'best-friend',
+    label: 'Best Friend Hypeman',
+    tagline: 'Upbeat, affectionate, zero-stress hype',
+    directive:
+      'Speak like her stylish, encouraging best friend—warm, effortless, confident, practical, and zero generic fluff or emojis.',
+  },
+];
+
+export function filterAvailableItems(
+  items: WardrobeItem[],
+  repeatProtectionDays = 0
+): WardrobeItem[] {
+  const now = Date.now();
+  const cleanPool = items.filter((i) => !i.inLaundry);
+  const basePool = cleanPool.length > 0 ? cleanPool : items;
+
+  if (!repeatProtectionDays || repeatProtectionDays <= 0) return basePool;
+
+  const cutoffMs = repeatProtectionDays * 24 * 60 * 60 * 1000;
+  const fresh = basePool.filter((item) => {
+    if (!item.lastWornAt) return true;
+    const wornMs = Date.parse(item.lastWornAt);
+    return Number.isNaN(wornMs) || now - wornMs >= cutoffMs;
+  });
+
+  return fresh.length >= Math.min(4, basePool.length) ? fresh : basePool;
+}
+
+export function getHueFromHex(hex: string): { h: number; s: number; l: number } {
+  const [rRaw, gRaw, bRaw] = hexToRgb(hex);
+  const r = rRaw / 255;
+  const g = gRaw / 255;
+  const b = bRaw / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h /= 6;
+  }
+  return { h: Math.round(h * 360), s, l };
+}
+
+export function sortItemsByColorSpectrum(items: WardrobeItem[]): WardrobeItem[] {
+  return [...items].sort((a, b) => {
+    const ha = getHueFromHex(a.primaryHex);
+    const hb = getHueFromHex(b.primaryHex);
+    const neutralA = ha.s < 0.14;
+    const neutralB = hb.s < 0.14;
+    if (neutralA !== neutralB) return neutralA ? -1 : 1;
+    if (neutralA && neutralB) return hb.l - ha.l; // Light ivory -> dark charcoal
+    return ha.h - hb.h;
+  });
+}
 
 export interface PsychMoodMeta {
   id: PsychMoodId;
@@ -213,15 +360,22 @@ function pickBest<T extends WardrobeItem>(
 export function buildStylistSystemPrompt(
   displayName: string,
   stylistName: string,
-  preferredMetals: MetalTone[]
+  preferredMetals: MetalTone[],
+  colorSeason: ColorSeasonId = 'auto',
+  stylistPersona: StylistPersonaId = 'gentle-mentor'
 ): string {
+  const seasonMeta = COLOR_SEASONS.find((s) => s.id === colorSeason) ?? COLOR_SEASONS[0];
+  const personaMeta =
+    STYLIST_PERSONAS.find((p) => p.id === stylistPersona) ?? STYLIST_PERSONAS[0];
 
   return `You are ${stylistName}, the private atelier stylist for ${displayName}—a thoughtful, stylish psychology student.
 
-PERSONALITY & VOICE:
-- Warm, attentive, genuinely caring, and deeply versed in real editorial fashion theory (never robotic, never generic hype, NO emojis).
-- Greet ${displayName} warmly and consider her practical well-being (campus walking comfort, carrying books/laptop in a proper bag, warmth/layering, and how an outfit supports her psychology state of mind via Enclothed Cognition).
-- Speak like a trusted creative director at an intimate Parisian/editorial atelier: explain WHY the outfit works in 3 crisp lenses:
+PERSONALITY & VOICE (${personaMeta.label}):
+- ${personaMeta.directive}
+- Never robotic, never generic hype, and ZERO emojis.
+- Her color season / undertone profile is ${seasonMeta.label}: ${seasonMeta.guidance}
+- Greet ${displayName} warmly and consider her practical well-being (campus walking comfort, carrying books/laptop in a proper bag, warmth/layering, live weather if provided, and how an outfit supports her psychology state of mind via Enclothed Cognition).
+- Explain WHY the outfit works in 3 crisp lenses:
   1. Proportion & Silhouette (rule of thirds, volume contrast, waist definition)
   2. Color & Texture Dialog (tonal harmony, warm/cool balance, fabric contrast)
   3. Jewelry, Shoes & Bag Architecture (metal tone harmony—she favors ${preferredMetals.join(', ') || 'gold/pearl'}—plus shoe-to-bag balance).
@@ -239,6 +393,11 @@ export function generateLocalStyledOutfits(params: {
   displayName: string;
   stylistName: string;
   preferredMetals: MetalTone[];
+  colorSeason?: ColorSeasonId;
+  stylistPersona?: StylistPersonaId;
+  repeatProtectionDays?: number;
+  anchorItemId?: string;
+  weather?: WeatherSnapshot | null;
   count?: number;
 }): CuratedOutfit[] {
   const {
@@ -248,14 +407,31 @@ export function generateLocalStyledOutfits(params: {
     displayName,
     stylistName,
     preferredMetals,
+    stylistPersona = 'gentle-mentor',
+    repeatProtectionDays = 0,
+    anchorItemId,
+    weather,
     count = 2,
   } = params;
 
+  const availableItems = filterAvailableItems(items, repeatProtectionDays);
+  const anchorPinned = anchorItemId
+    ? items.find((i) => i.id === anchorItemId)
+    : undefined;
+
   const activeMoodId = prompt.trim() ? inferMoodFromPrompt(prompt, mood) : mood;
   const moodMeta = getPsychMoodMeta(activeMoodId);
-  const targetWarmth = inferWarmthNeed(prompt);
+  const baseWarmth = inferWarmthNeed(prompt);
+  const targetWarmth = weather
+    ? weather.tempC <= 13
+      ? 4.2
+      : weather.tempC >= 26
+        ? 1.5
+        : 2.7
+    : baseWarmth;
 
-  const byCat = (cat: ClothingCategory) => items.filter((i) => i.category === cat);
+  const byCat = (cat: ClothingCategory) =>
+    availableItems.filter((i) => i.category === cat);
   const tops = byCat('tops');
   const bottoms = byCat('bottoms');
   const dresses = byCat('dresses');
@@ -270,11 +446,14 @@ export function generateLocalStyledOutfits(params: {
 
   for (let idx = 0; idx < count; idx++) {
     const preferDress =
-      dresses.length > 0 &&
-      (idx === 1 || tops.length === 0 || bottoms.length === 0) &&
-      (activeMoodId === 'evening-muse' ||
-        activeMoodId === 'warm-approachable' ||
-        /dress|skirt|feminine|dinner|date/.test(prompt.toLowerCase()));
+      anchorPinned?.category === 'dresses' ||
+      (anchorPinned?.category !== 'tops' &&
+        anchorPinned?.category !== 'bottoms' &&
+        dresses.length > 0 &&
+        (idx === 1 || tops.length === 0 || bottoms.length === 0) &&
+        (activeMoodId === 'evening-muse' ||
+          activeMoodId === 'warm-approachable' ||
+          /dress|skirt|feminine|dinner|date/.test(prompt.toLowerCase())));
 
     const slots: OutfitSlotMap = {
       jewelryIds: [],
@@ -284,7 +463,30 @@ export function generateLocalStyledOutfits(params: {
     let anchorItem: WardrobeItem | undefined;
     let secondaryItem: WardrobeItem | undefined;
 
-    if (preferDress) {
+    if (anchorPinned) {
+      if (anchorPinned.category === 'dresses') {
+        slots.dressId = anchorPinned.id;
+        anchorItem = anchorPinned;
+      } else if (anchorPinned.category === 'tops') {
+        slots.topId = anchorPinned.id;
+        anchorItem = anchorPinned;
+      } else if (anchorPinned.category === 'bottoms') {
+        slots.bottomId = anchorPinned.id;
+        secondaryItem = anchorPinned;
+      } else if (anchorPinned.category === 'outerwear') {
+        slots.outerwearId = anchorPinned.id;
+      } else if (anchorPinned.category === 'shoes') {
+        slots.shoesId = anchorPinned.id;
+      } else if (anchorPinned.category === 'bags') {
+        slots.bagId = anchorPinned.id;
+      } else if (anchorPinned.category === 'jewelry') {
+        slots.jewelryIds.push(anchorPinned.id);
+      } else if (anchorPinned.category === 'accessories') {
+        slots.accessoryIds.push(anchorPinned.id);
+      }
+    }
+
+    if (preferDress && !slots.dressId) {
       const dress = pickBest(
         dresses,
         (d) =>
@@ -300,23 +502,30 @@ export function generateLocalStyledOutfits(params: {
       }
     }
 
-    if (!slots.dressId && tops.length > 0 && bottoms.length > 0) {
-      const top = pickBest(
-        tops,
-        (t) =>
-          (moodMeta.preferredFormality.includes(t.formality) ? 2.5 : 0) -
-          Math.abs(t.warmth - targetWarmth) * 0.4 +
-          (t.favorite ? 0.5 : 0),
-        usedPrimaryIds
-      );
-      if (top) {
-        slots.topId = top.id;
-        usedPrimaryIds.add(top.id);
-        anchorItem = top;
+    if (!slots.dressId) {
+      if (!slots.topId && tops.length > 0) {
+        const top = pickBest(
+          tops,
+          (t) =>
+            (secondaryItem ? scoreColorHarmony(t.primaryHex, secondaryItem.primaryHex) : 0) +
+            (moodMeta.preferredFormality.includes(t.formality) ? 2.5 : 0) -
+            Math.abs(t.warmth - targetWarmth) * 0.4 +
+            (t.favorite ? 0.5 : 0),
+          usedPrimaryIds
+        );
+        if (top) {
+          slots.topId = top.id;
+          usedPrimaryIds.add(top.id);
+          anchorItem = top;
+        }
+      }
+
+      if (!slots.bottomId && bottoms.length > 0) {
+        const refHex = anchorItem?.primaryHex ?? '#D8CFC4';
         const bottom = pickBest(
           bottoms,
           (b) =>
-            scoreColorHarmony(top.primaryHex, b.primaryHex) +
+            scoreColorHarmony(refHex, b.primaryHex) +
             (moodMeta.preferredFormality.includes(b.formality) ? 2 : 0) -
             Math.abs(b.warmth - targetWarmth) * 0.3,
           idx > 0 ? usedPrimaryIds : new Set()
@@ -329,12 +538,16 @@ export function generateLocalStyledOutfits(params: {
       }
     }
 
-    const anchorHex = anchorItem?.primaryHex ?? '#D8CFC4';
+    const anchorHex = anchorItem?.primaryHex ?? secondaryItem?.primaryHex ?? '#D8CFC4';
 
     // Layer outerwear if chilly or tailored mood
     if (
+      !slots.outerwearId &&
       outerwears.length > 0 &&
-      (targetWarmth >= 2.8 || activeMoodId === 'composed-authority' || activeMoodId === 'rainy-introspection')
+      (targetWarmth >= 2.8 ||
+        weather?.isRainy ||
+        activeMoodId === 'composed-authority' ||
+        activeMoodId === 'rainy-introspection')
     ) {
       const layer = pickBest(
         outerwears,
@@ -347,12 +560,15 @@ export function generateLocalStyledOutfits(params: {
     }
 
     // Shoes (sandwich method: harmonize with top/anchor or bottom)
-    if (shoes.length > 0) {
+    if (!slots.shoesId && shoes.length > 0) {
       const needsWalkable = /campus|walk|lecture|library|errand|class/.test(prompt.toLowerCase());
       const shoe = pickBest(shoes, (s) => {
         let sc = scoreColorHarmony(anchorHex, s.primaryHex);
         if (moodMeta.preferredFormality.includes(s.formality)) sc += 2;
         if (needsWalkable && /loafer|flat|sneaker|boot/.test(s.subCategory.toLowerCase())) {
+          sc += 2;
+        }
+        if (weather?.isRainy && /boot|loafer|sneaker/.test(s.subCategory.toLowerCase())) {
           sc += 2;
         }
         return sc;
@@ -361,10 +577,11 @@ export function generateLocalStyledOutfits(params: {
     }
 
     // Bag (check if lecture/laptop day needs a tote)
-    if (bags.length > 0) {
-      const needsTote = /lecture|class|library|laptop|study|campus|seminar/.test(
-        prompt.toLowerCase()
-      ) || activeMoodId === 'quiet-focus' || activeMoodId === 'composed-authority';
+    if (!slots.bagId && bags.length > 0) {
+      const needsTote =
+        /lecture|class|library|laptop|study|campus|seminar/.test(prompt.toLowerCase()) ||
+        activeMoodId === 'quiet-focus' ||
+        activeMoodId === 'composed-authority';
       const bag = pickBest(bags, (b) => {
         let sc = scoreColorHarmony(anchorHex, b.primaryHex);
         if (needsTote && /tote|shoulder|satchel/.test(b.subCategory.toLowerCase())) sc += 2.5;
@@ -375,12 +592,14 @@ export function generateLocalStyledOutfits(params: {
     }
 
     // Jewelry (up to 2 coordinated pieces: e.g. earrings + necklace/ring)
-    if (jewelries.length > 0) {
-      const firstJewel = pickBest(jewelries, (j) =>
-        scoreMetalMatch(j, anchorHex, preferredMetals)
-      );
-      if (firstJewel) {
+    if (jewelries.length > 0 && slots.jewelryIds.length < 2) {
+      const firstJewel = slots.jewelryIds[0]
+        ? jewelries.find((j) => j.id === slots.jewelryIds[0])
+        : pickBest(jewelries, (j) => scoreMetalMatch(j, anchorHex, preferredMetals));
+      if (firstJewel && !slots.jewelryIds.includes(firstJewel.id)) {
         slots.jewelryIds.push(firstJewel.id);
+      }
+      if (firstJewel) {
         const secondJewel = pickBest(
           jewelries,
           (j) =>
@@ -394,7 +613,7 @@ export function generateLocalStyledOutfits(params: {
     }
 
     // Finishing accessory
-    if (accessories.length > 0) {
+    if (slots.accessoryIds.length === 0 && accessories.length > 0) {
       const acc = pickBest(accessories, (a) => scoreColorHarmony(anchorHex, a.primaryHex));
       if (acc) slots.accessoryIds.push(acc.id);
     }
@@ -408,10 +627,19 @@ export function generateLocalStyledOutfits(params: {
     const titlePrefix = idx === 0 ? 'Look I' : 'Look II';
     const pieceLabel = anchorItem ? anchorItem.name : 'Curated Ensemble';
 
-    const greeting = `${getTimeGreeting(displayName)}. ${
+    const personaGreeting =
+      stylistPersona === 'vogue-editor'
+        ? `${getTimeGreeting(displayName)}. Clean silhouette discipline first.`
+        : stylistPersona === 'best-friend'
+          ? `${getTimeGreeting(displayName)}—you are going to feel amazing in this.`
+          : `${getTimeGreeting(displayName)}.`;
+
+    const greeting = `${personaGreeting} ${
       idx === 0
-        ? `For ${prompt.trim() ? `"${prompt.trim()}"` : moodMeta.label.toLowerCase()}, ${stylistName} composed a look centered around ${moodMeta.cognitiveCue.toLowerCase()}.`
-        : `Here is a slightly softer alternative with a shifted silhouette so you have room to choose how you feel.`
+        ? `For ${prompt.trim() ? `"${prompt.trim()}"` : moodMeta.label.toLowerCase()}${
+            weather ? ` (${weather.summary})` : ''
+          }, ${stylistName} composed a look centered around ${moodMeta.cognitiveCue.toLowerCase()}.`
+        : `Here is a shifted silhouette option so you have room to choose how you feel.`
     }`;
 
     const proportionNotes = slots.dressId

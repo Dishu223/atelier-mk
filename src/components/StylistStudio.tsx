@@ -1,7 +1,19 @@
 'use client';
 
-import { useState } from 'react';
-import { History, Loader2, Sparkles, SunMedium, Wand2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import {
+  CloudRain,
+  Columns2,
+  History,
+  Loader2,
+  Pin,
+  Sparkles,
+  SunMedium,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { CompareLooksModal } from '@/components/CompareLooksModal';
 import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
 import {
   generateLocalStyledOutfits,
@@ -13,6 +25,7 @@ import type {
   CuratedOutfit,
   PsychMoodId,
   WardrobeItem,
+  WeatherSnapshot,
 } from '@/types/atelier';
 
 interface StylistStudioProps {
@@ -20,6 +33,9 @@ interface StylistStudioProps {
   items: WardrobeItem[];
   itemsById: Map<string, WardrobeItem>;
   generatedOutfits: CuratedOutfit[];
+  anchorItemId?: string | null;
+  onClearAnchor: () => void;
+  onUpdateProfile: (next: AtelierProfile) => void;
   onSetGeneratedOutfits: (outfits: CuratedOutfit[]) => void;
   onSaveToggle: (outfit: CuratedOutfit) => void;
   onMarkWorn: (outfit: CuratedOutfit) => void;
@@ -40,6 +56,9 @@ export function StylistStudio({
   items,
   itemsById,
   generatedOutfits,
+  anchorItemId,
+  onClearAnchor,
+  onUpdateProfile,
   onSetGeneratedOutfits,
   onSaveToggle,
   onMarkWorn,
@@ -63,6 +82,29 @@ export function StylistStudio({
   const [mood, setMood] = useState<PsychMoodId>('quiet-focus');
   const [loading, setLoading] = useState(false);
   const [engineBadge, setEngineBadge] = useState<string | null>(null);
+  const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
+  const [showCompare, setShowCompare] = useState(false);
+
+  const anchorItem = anchorItemId ? itemsById.get(anchorItemId) : undefined;
+
+  useEffect(() => {
+    let active = true;
+    const city = profile.campusOrCity?.trim();
+    if (!city || city.toLowerCase() === 'campus & city') return;
+    fetch(`/api/weather?city=${encodeURIComponent(city)}`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (active && d?.available && d.weather) {
+          setWeather(d.weather as WeatherSnapshot);
+        } else if (active) {
+          setWeather(null);
+        }
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [profile.campusOrCity]);
 
   function rememberPrompt(text: string) {
     const clean = text.trim();
@@ -104,6 +146,11 @@ export function StylistStudio({
           displayName: profile.displayName,
           stylistName: profile.stylistName,
           preferredMetals: profile.preferredMetals,
+          colorSeason: profile.colorSeason,
+          stylistPersona: profile.stylistPersona,
+          repeatProtectionDays: profile.repeatProtectionDays ?? 0,
+          anchorItemId: anchorItem?.id,
+          weather,
           apiKeyOverride: profile.geminiApiKeyOverride,
         }),
       });
@@ -129,6 +176,11 @@ export function StylistStudio({
         displayName: profile.displayName,
         stylistName: profile.stylistName,
         preferredMetals: profile.preferredMetals,
+        colorSeason: profile.colorSeason,
+        stylistPersona: profile.stylistPersona,
+        repeatProtectionDays: profile.repeatProtectionDays ?? 0,
+        anchorItemId: anchorItem?.id,
+        weather,
         count: 2,
       });
       onSetGeneratedOutfits(local);
@@ -141,6 +193,11 @@ export function StylistStudio({
         displayName: profile.displayName,
         stylistName: profile.stylistName,
         preferredMetals: profile.preferredMetals,
+        colorSeason: profile.colorSeason,
+        stylistPersona: profile.stylistPersona,
+        repeatProtectionDays: profile.repeatProtectionDays ?? 0,
+        anchorItemId: anchorItem?.id,
+        weather,
         count: 2,
       });
       onSetGeneratedOutfits(local);
@@ -158,10 +215,19 @@ export function StylistStudio({
           <span className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)]">
             {profile.stylistName} · Private Stylist
           </span>
-          <span className="font-archive text-[10px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)] flex items-center gap-1">
-            <SunMedium className="w-3.5 h-3.5" strokeWidth={1.4} />
-            {profile.campusOrCity}
-          </span>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Set your city in Personalize for live weather"
+            className="font-archive text-[10px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)] hover:text-[var(--at-accent)] flex items-center gap-1.5 transition-colors"
+          >
+            {weather?.isRainy ? (
+              <CloudRain className="w-3.5 h-3.5 text-[var(--at-accent)]" strokeWidth={1.5} />
+            ) : (
+              <SunMedium className="w-3.5 h-3.5 text-[var(--at-gold)]" strokeWidth={1.5} />
+            )}
+            <span>{weather ? `${weather.city} · ${weather.summary}` : profile.campusOrCity}</span>
+          </button>
         </div>
 
         <h2 className="font-editorial text-3xl sm:text-4xl font-medium text-[var(--at-ink)] tracking-tight leading-tight">
@@ -284,8 +350,67 @@ export function StylistStudio({
           </div>
         </div>
 
-        {/* Primary CTA */}
-        <div className="mt-5 flex items-center gap-2.5">
+        {/* Pinned Anchor Piece ("Style Around This Piece") */}
+        {anchorItem && (
+          <div className="mt-4 rounded-2xl border border-[var(--at-accent)] bg-[var(--at-accent-soft)]/55 px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <img
+                src={anchorItem.thumbnailDataUrl || anchorItem.imageDataUrl}
+                alt={anchorItem.name}
+                className="w-10 h-10 object-contain rounded-lg bg-[var(--at-surface)] border border-[var(--at-border)] shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="font-archive text-[9px] tracking-[0.16em] uppercase text-[var(--at-accent)] flex items-center gap-1">
+                  <Pin className="w-3 h-3" />
+                  <span>Styling Around This Piece</span>
+                </p>
+                <p className="text-[13px] font-medium text-[var(--at-ink)] truncate">
+                  {anchorItem.name}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearAnchor}
+              aria-label="Clear pinned piece"
+              className="min-h-[36px] min-w-[36px] rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] flex items-center justify-center text-[var(--at-ink-secondary)]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Primary CTA + Repeat Guard */}
+        <div className="mt-4 flex items-center justify-between gap-2 text-[11px] text-[var(--at-ink-muted)]">
+          <span>
+            {items.filter((i) => i.inLaundry).length > 0
+              ? `${items.filter((i) => i.inLaundry).length} in laundry excluded`
+              : 'All clean pieces available'}
+          </span>
+          <div className="flex items-center gap-1">
+            <span className="font-archive text-[9px] uppercase tracking-[0.12em]">
+              No Repeats:
+            </span>
+            {[0, 3, 5].map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() =>
+                  onUpdateProfile({ ...profile, repeatProtectionDays: days })
+                }
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-medium transition-colors ${
+                  (profile.repeatProtectionDays ?? 0) === days
+                    ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                    : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                }`}
+              >
+                {days === 0 ? 'Off' : `${days}d`}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-3 flex items-center gap-2.5">
           <button
             type="button"
             disabled={loading || items.length === 0}
@@ -325,14 +450,26 @@ export function StylistStudio({
       {/* Curated Outfits Feed */}
       {generatedOutfits.length > 0 ? (
         <section className="space-y-5">
-          <div className="flex items-center justify-between px-1">
-            <h3 className="font-editorial text-2xl font-medium text-[var(--at-ink)]">
-              Curated For You
-            </h3>
-            {engineBadge && (
-              <span className="font-archive text-[10px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)]">
-                {engineBadge}
-              </span>
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div>
+              <h3 className="font-editorial text-2xl font-medium text-[var(--at-ink)]">
+                Curated For You
+              </h3>
+              {engineBadge && (
+                <span className="font-archive text-[10px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)]">
+                  {engineBadge}
+                </span>
+              )}
+            </div>
+            {generatedOutfits.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setShowCompare(true)}
+                className="min-h-[38px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center gap-1.5"
+              >
+                <Columns2 className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                <span>Compare Looks</span>
+              </button>
             )}
           </div>
 
@@ -342,6 +479,7 @@ export function StylistStudio({
                 key={outfit.id}
                 outfit={outfit}
                 itemsById={itemsById}
+                allItems={items}
                 profile={profile}
                 onSaveToggle={onSaveToggle}
                 onMarkWorn={onMarkWorn}
@@ -362,6 +500,18 @@ export function StylistStudio({
           </p>
         </section>
       )}
+
+      <AnimatePresence>
+        {showCompare && generatedOutfits.length >= 2 && (
+          <CompareLooksModal
+            lookA={generatedOutfits[0]}
+            lookB={generatedOutfits[1]}
+            itemsById={itemsById}
+            onPickLook={(chosen) => onMarkWorn(chosen)}
+            onClose={() => setShowCompare(false)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

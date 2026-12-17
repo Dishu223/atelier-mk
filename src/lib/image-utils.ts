@@ -216,18 +216,81 @@ export async function renderEditorialLookbookPng(
     ? itemsById.get(outfit.items.accessoryIds[0])
     : undefined;
 
-  if (dress) {
-    slotPositions.push({ item: dress, x: 100, y: 290, w: 480, h: 660, label: 'ONE PIECE' });
-  } else {
-    if (top) slotPositions.push({ item: top, x: 100, y: 280, w: 440, h: 410, label: 'TOP' });
-    if (bottom) slotPositions.push({ item: bottom, x: 120, y: 710, w: 420, h: 440, label: 'BOTTOM' });
+  let renderedHeroTryOn = false;
+  if (outfit.tryOnImageUrl) {
+    try {
+      const heroImg = await loadImage(outfit.tryOnImageUrl);
+      const hx = 80;
+      const hy = 280;
+      const hw = 510;
+      const hh = 1190;
+      ctx.fillStyle = theme.colors.surface;
+      ctx.fillRect(hx, hy, hw, hh);
+      ctx.strokeStyle = theme.colors.borderStrong;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(hx, hy, hw, hh);
+
+      const pad = 20;
+      const maxW = hw - pad * 2;
+      const maxH = hh - pad * 2 - 32;
+      const scale = Math.min(maxW / heroImg.width, maxH / heroImg.height);
+      const dw = heroImg.width * scale;
+      const dh = heroImg.height * scale;
+      const dx = hx + (hw - dw) / 2;
+      const dy = hy + (hh - 32 - dh) / 2;
+      ctx.drawImage(heroImg, dx, dy, dw, dh);
+
+      ctx.fillStyle = theme.colors.accent;
+      ctx.font = '500 16px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('VISUAL PRESENTATION', hx + 18, hy + hh - 16);
+      renderedHeroTryOn = true;
+    } catch {
+      renderedHeroTryOn = false;
+    }
   }
-  if (outer) slotPositions.push({ item: outer, x: 580, y: 290, w: 400, h: 430, label: 'LAYER' });
-  if (bag) slotPositions.push({ item: bag, x: 610, y: 750, w: 340, h: 310, label: 'BAG' });
-  if (shoes) slotPositions.push({ item: shoes, x: 120, y: 1180, w: 360, h: 220, label: 'FOOTWEAR' });
-  if (jewel0) slotPositions.push({ item: jewel0, x: 540, y: 1100, w: 210, h: 190, label: 'JEWELRY' });
-  if (jewel1) slotPositions.push({ item: jewel1, x: 770, y: 1100, w: 210, h: 190, label: 'JEWELRY' });
-  if (acc0) slotPositions.push({ item: acc0, x: 640, y: 1295, w: 220, h: 170, label: 'FINISH' });
+
+  if (renderedHeroTryOn) {
+    const rightItems = [
+      { label: 'ONE PIECE', item: dress },
+      { label: 'TOP', item: top },
+      { label: 'BOTTOM', item: bottom },
+      { label: 'LAYER', item: outer },
+      { label: 'FOOTWEAR', item: shoes },
+      { label: 'BAG', item: bag },
+      { label: 'JEWELRY', item: jewel0 },
+      { label: 'JEWELRY', item: jewel1 },
+      { label: 'FINISH', item: acc0 },
+    ].filter((entry) => Boolean(entry.item)) as Array<{ label: string; item: WardrobeItem }>;
+
+    const rx = 618;
+    const rw = 382;
+    const gap = 16;
+    const count = Math.min(rightItems.length, 6);
+    const cellH = Math.floor((1190 - gap * Math.max(0, count - 1)) / Math.max(1, count));
+    rightItems.slice(0, 6).forEach((entry, i) => {
+      slotPositions.push({
+        item: entry.item,
+        x: rx,
+        y: 280 + i * (cellH + gap),
+        w: rw,
+        h: cellH,
+        label: entry.label,
+      });
+    });
+  } else {
+    if (dress) {
+      slotPositions.push({ item: dress, x: 100, y: 290, w: 480, h: 660, label: 'ONE PIECE' });
+    } else {
+      if (top) slotPositions.push({ item: top, x: 100, y: 280, w: 440, h: 410, label: 'TOP' });
+      if (bottom) slotPositions.push({ item: bottom, x: 120, y: 710, w: 420, h: 440, label: 'BOTTOM' });
+    }
+    if (outer) slotPositions.push({ item: outer, x: 580, y: 290, w: 400, h: 430, label: 'LAYER' });
+    if (bag) slotPositions.push({ item: bag, x: 610, y: 750, w: 340, h: 310, label: 'BAG' });
+    if (shoes) slotPositions.push({ item: shoes, x: 120, y: 1180, w: 360, h: 220, label: 'FOOTWEAR' });
+    if (jewel0) slotPositions.push({ item: jewel0, x: 540, y: 1100, w: 210, h: 190, label: 'JEWELRY' });
+    if (jewel1) slotPositions.push({ item: jewel1, x: 770, y: 1100, w: 210, h: 190, label: 'JEWELRY' });
+    if (acc0) slotPositions.push({ item: acc0, x: 640, y: 1295, w: 220, h: 170, label: 'FINISH' });
+  }
 
   for (const slot of slotPositions) {
     if (!slot.item) continue;

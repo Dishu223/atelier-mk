@@ -4,16 +4,20 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Bookmark,
+  Calendar,
   Check,
   ChevronDown,
   Download,
   Eye,
   Heart,
+  Layers,
   Loader2,
+  RefreshCw,
   Sparkles,
   UserRound,
   X,
 } from 'lucide-react';
+import { LookCanvasModal } from '@/components/LookCanvasModal';
 import { getPsychMoodMeta } from '@/lib/fashion-brain';
 import { downscaleDataUrl, renderEditorialLookbookPng } from '@/lib/image-utils';
 import { ATELIER_THEMES } from '@/lib/themes';
@@ -22,6 +26,7 @@ import type { AtelierProfile, CuratedOutfit, WardrobeItem } from '@/types/atelie
 interface OutfitSpreadCardProps {
   outfit: CuratedOutfit;
   itemsById: Map<string, WardrobeItem>;
+  allItems?: WardrobeItem[];
   profile: AtelierProfile;
   onSaveToggle: (outfit: CuratedOutfit) => void;
   onMarkWorn: (outfit: CuratedOutfit) => void;
@@ -32,6 +37,7 @@ interface OutfitSpreadCardProps {
 export function OutfitSpreadCard({
   outfit,
   itemsById,
+  allItems = [],
   profile,
   onSaveToggle,
   onMarkWorn,
@@ -40,6 +46,16 @@ export function OutfitSpreadCard({
 }: OutfitSpreadCardProps) {
   const [showTheory, setShowTheory] = useState(false);
   const [showTryOnModal, setShowTryOnModal] = useState(false);
+  const [showCanvasModal, setShowCanvasModal] = useState(false);
+  const [showPlanBar, setShowPlanBar] = useState(false);
+  const [swapTarget, setSwapTarget] = useState<{
+    slotKey: 'topId' | 'bottomId' | 'dressId' | 'outerwearId' | 'shoesId' | 'bagId' | 'jewelryIds' | 'accessoryIds';
+    currentId: string;
+    label: string;
+  } | null>(null);
+  const [selectedRefPhotoUrl, setSelectedRefPhotoUrl] = useState<string>(
+    () => profile.referencePhotos?.[0]?.dataUrl || profile.bodyPhotoDataUrl || ''
+  );
   const [tryOnSpace, setTryOnSpace] = useState<string>('fashn-ai/fashn-vton-1.5');
   const [tryOnStatus, setTryOnStatus] = useState<string | null>(null);
   const [tryOnLoading, setTryOnLoading] = useState(false);
@@ -178,8 +194,67 @@ export function OutfitSpreadCard({
     a.click();
   }
 
+  const activePersonPhoto =
+    selectedRefPhotoUrl ||
+    profile.referencePhotos?.[0]?.dataUrl ||
+    profile.bodyPhotoDataUrl ||
+    '';
+
+  const next7Days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() + i);
+    return {
+      iso: d.toISOString().slice(0, 10),
+      label:
+        i === 0
+          ? 'Today'
+          : i === 1
+            ? 'Tomorrow'
+            : d.toLocaleDateString('en-US', { weekday: 'short' }),
+    };
+  });
+
+  function getSlotKeyForItem(item: WardrobeItem): 'topId' | 'bottomId' | 'dressId' | 'outerwearId' | 'shoesId' | 'bagId' | 'jewelryIds' | 'accessoryIds' {
+    if (item.id === outfit.items.topId) return 'topId';
+    if (item.id === outfit.items.bottomId) return 'bottomId';
+    if (item.id === outfit.items.dressId) return 'dressId';
+    if (item.id === outfit.items.outerwearId) return 'outerwearId';
+    if (item.id === outfit.items.shoesId) return 'shoesId';
+    if (item.id === outfit.items.bagId) return 'bagId';
+    if (outfit.items.jewelryIds.includes(item.id)) return 'jewelryIds';
+    return 'accessoryIds';
+  }
+
+  function handleSwapPiece(newItem: WardrobeItem) {
+    if (!swapTarget) return;
+    const nextSlots = { ...outfit.items };
+    if (swapTarget.slotKey === 'jewelryIds') {
+      nextSlots.jewelryIds = nextSlots.jewelryIds.map((id) =>
+        id === swapTarget.currentId ? newItem.id : id
+      );
+    } else if (swapTarget.slotKey === 'accessoryIds') {
+      nextSlots.accessoryIds = nextSlots.accessoryIds.map((id) =>
+        id === swapTarget.currentId ? newItem.id : id
+      );
+    } else {
+      nextSlots[swapTarget.slotKey] = newItem.id;
+    }
+    onUpdateOutfit({ ...outfit, items: nextSlots });
+    setSelectedPieceIds((prev) =>
+      prev.map((id) => (id === swapTarget.currentId ? newItem.id : id))
+    );
+    setSwapTarget(null);
+  }
+
+  const swapAlternatives = swapTarget
+    ? allItems.filter((candidate) => {
+        const current = itemsById.get(swapTarget.currentId);
+        return current && candidate.category === current.category && candidate.id !== current.id;
+      })
+    : [];
+
   async function handleRunVirtualTryOn() {
-    if (!profile.bodyPhotoDataUrl) {
+    if (!activePersonPhoto) {
       onUploadBodyPhotoNeeded?.();
       return;
     }
@@ -191,7 +266,7 @@ export function OutfitSpreadCard({
     try {
       setTryOnLoading(true);
       setTryOnError(null);
-      let currentPersonPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 700);
+      let currentPersonPng = await downscaleDataUrl(activePersonPhoto, 700);
 
       // Single-shot multi-item generation with Nano Banana (clothes + shoes + bag + jewelry)
       if (tryOnSpace === 'gemini-nano-banana') {
@@ -339,11 +414,30 @@ export function OutfitSpreadCard({
                 <span className="font-archive text-[9px] tracking-[0.16em] uppercase text-[var(--at-ink-muted)]">
                   {label}
                 </span>
-                <span
-                  className="w-2.5 h-2.5 rounded-full border border-[var(--at-border-strong)] shrink-0"
-                  style={{ backgroundColor: item.primaryHex }}
-                  title={item.colors.join(', ')}
-                />
+                <div className="flex items-center gap-1.5">
+                  {allItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSwapTarget({
+                          slotKey: getSlotKeyForItem(item),
+                          currentId: item.id,
+                          label,
+                        })
+                      }
+                      aria-label={`Swap ${label}`}
+                      title={`Swap ${label}`}
+                      className="p-1 rounded-full text-[var(--at-ink-muted)] hover:text-[var(--at-accent)] hover:bg-[var(--at-accent-soft)]/50 transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" strokeWidth={1.6} />
+                    </button>
+                  )}
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border border-[var(--at-border-strong)] shrink-0"
+                    style={{ backgroundColor: item.primaryHex }}
+                    title={item.colors.join(', ')}
+                  />
+                </div>
               </div>
 
               <div className="flex-1 flex items-center justify-center py-1">
@@ -433,6 +527,32 @@ export function OutfitSpreadCard({
 
         <button
           type="button"
+          onClick={() => setShowCanvasModal(true)}
+          aria-label="Open Freeform Canvas"
+          className="min-h-[44px] min-w-[44px] px-3 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface)] hover:bg-[var(--at-surface-soft)] text-[var(--at-ink-secondary)] text-[13px] flex items-center justify-center gap-1.5 transition-colors"
+        >
+          <Layers className="w-4 h-4 text-[var(--at-accent)]" strokeWidth={1.5} />
+          <span className="hidden sm:inline">Canvas</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowPlanBar((v) => !v)}
+          aria-label="Plan for day"
+          className={`min-h-[44px] min-w-[44px] px-3 rounded-2xl border text-[13px] flex items-center justify-center gap-1.5 transition-colors ${
+            outfit.plannedDate
+              ? 'border-[var(--at-accent)] bg-[var(--at-accent-soft)]/50 text-[var(--at-ink)]'
+              : 'border-[var(--at-border)] bg-[var(--at-surface)] hover:bg-[var(--at-surface-soft)] text-[var(--at-ink-secondary)]'
+          }`}
+        >
+          <Calendar className="w-4 h-4 text-[var(--at-accent)]" strokeWidth={1.5} />
+          <span className="hidden sm:inline">
+            {outfit.plannedDate ? outfit.plannedDate.slice(5) : 'Plan'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={handleExportLookbook}
           disabled={exporting}
           aria-label="Export Lookbook PNG"
@@ -446,6 +566,38 @@ export function OutfitSpreadCard({
           <span className="hidden sm:inline">Save Card</span>
         </button>
       </div>
+
+      {showPlanBar && (
+        <div className="px-4 sm:px-6 py-3 border-t border-[var(--at-border)] bg-[var(--at-surface-soft)]/45 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          <span className="font-archive text-[9px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] shrink-0">
+            Plan For:
+          </span>
+          {next7Days.map((day) => {
+            const active = outfit.plannedDate === day.iso;
+            return (
+              <button
+                key={day.iso}
+                type="button"
+                onClick={() => {
+                  onUpdateOutfit({
+                    ...outfit,
+                    isSaved: true,
+                    plannedDate: active ? undefined : day.iso,
+                  });
+                  setShowPlanBar(false);
+                }}
+                className={`shrink-0 min-h-[34px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                    : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
+                }`}
+              >
+                {day.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Expandable Fashion Knowledge Notes */}
       <div className="border-t border-[var(--at-border)]">
@@ -538,7 +690,7 @@ export function OutfitSpreadCard({
                 </button>
               </div>
 
-              {!profile.bodyPhotoDataUrl ? (
+              {!activePersonPhoto ? (
                 <div className="rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-surface-soft)]/55 p-6 text-center">
                   <UserRound
                     className="w-8 h-8 mx-auto text-[var(--at-accent)] mb-2"
@@ -564,33 +716,57 @@ export function OutfitSpreadCard({
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {/* Your Reference Photo Strip */}
-                  <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-3 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={profile.bodyPhotoDataUrl}
-                        alt="Your reference"
-                        className="w-14 h-16 object-cover rounded-xl border border-[var(--at-border)] shrink-0"
-                      />
-                      <div className="min-w-0">
-                        <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-accent)]">
-                          Your Reference Photo
-                        </p>
-                        <p className="text-[12px] text-[var(--at-ink-secondary)] leading-snug mt-0.5">
-                          Tip: Full-body mirror shot gives the cleanest shoes + purse framing.
-                        </p>
+                  {/* Your Reference Photo Strip + Multi-Pose Switcher */}
+                  <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <img
+                          src={activePersonPhoto}
+                          alt="Your reference"
+                          className="w-14 h-16 object-cover rounded-xl border border-[var(--at-border)] shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-accent)]">
+                            Your Reference Photo
+                          </p>
+                          <p className="text-[12px] text-[var(--at-ink-secondary)] leading-snug mt-0.5">
+                            Tip: Full-body mirror shot gives the cleanest shoes + purse framing.
+                          </p>
+                        </div>
                       </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowTryOnModal(false);
+                          onUploadBodyPhotoNeeded?.();
+                        }}
+                        className="shrink-0 min-h-[36px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] text-[11px] font-medium text-[var(--at-ink)]"
+                      >
+                        Manage
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowTryOnModal(false);
-                        onUploadBodyPhotoNeeded?.();
-                      }}
-                      className="shrink-0 min-h-[36px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] text-[11px] font-medium text-[var(--at-ink)]"
-                    >
-                      Swap
-                    </button>
+
+                    {profile.referencePhotos && profile.referencePhotos.length > 1 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1">
+                        {profile.referencePhotos.map((refP) => {
+                          const isCurrent = activePersonPhoto === refP.dataUrl;
+                          return (
+                            <button
+                              key={refP.id}
+                              type="button"
+                              onClick={() => setSelectedRefPhotoUrl(refP.dataUrl)}
+                              className={`shrink-0 min-h-[32px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                                isCurrent
+                                  ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                                  : 'border-[var(--at-border)] bg-[var(--at-surface)] text-[var(--at-ink-secondary)]'
+                              }`}
+                            >
+                              {refP.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* Tick Pieces to Include in Visual Presentation */}
@@ -779,6 +955,88 @@ export function OutfitSpreadCard({
                       <span>{promptCopied ? 'Copied!' : 'Copy Flow Prompt'}</span>
                     </button>
                   </div>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Freeform Canvas Modal */}
+      <AnimatePresence>
+        {showCanvasModal && (
+          <LookCanvasModal
+            outfit={outfit}
+            itemsById={itemsById}
+            onSaveLayout={(canvasLayout) =>
+              onUpdateOutfit({ ...outfit, isSaved: true, canvasLayout })
+            }
+            onClose={() => setShowCanvasModal(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Inline Swap One Piece Modal */}
+      <AnimatePresence>
+        {swapTarget && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/45 p-0 sm:p-5 backdrop-blur-xs"
+          >
+            <motion.div
+              initial={{ y: 36, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 36, opacity: 0 }}
+              className="w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] max-h-[82dvh] overflow-y-auto no-scrollbar space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)]">
+                    Quick Swap
+                  </p>
+                  <h4 className="font-editorial text-2xl font-medium text-[var(--at-ink)]">
+                    Swap {swapTarget.label}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSwapTarget(null)}
+                  className="min-h-[44px] min-w-[44px] rounded-full border border-[var(--at-border)] flex items-center justify-center text-[var(--at-ink-secondary)]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {swapAlternatives.length === 0 ? (
+                <p className="text-[13px] text-[var(--at-ink-secondary)] py-4 text-center">
+                  No other pieces in this category yet. Add another piece in Closet to swap!
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {swapAlternatives.map((alt) => (
+                    <button
+                      key={alt.id}
+                      type="button"
+                      onClick={() => handleSwapPiece(alt)}
+                      className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)]/70 hover:border-[var(--at-accent)] p-3 text-center space-y-1.5 transition-colors"
+                    >
+                      <img
+                        src={alt.thumbnailDataUrl || alt.imageDataUrl}
+                        alt={alt.name}
+                        className="h-24 w-full object-contain"
+                      />
+                      <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
+                        {alt.name}
+                      </p>
+                      {alt.inLaundry && (
+                        <span className="inline-block font-archive text-[9px] uppercase px-2 py-0.5 rounded-full bg-[var(--at-accent-soft)] text-[var(--at-accent)]">
+                          In Laundry
+                        </span>
+                      )}
+                    </button>
+                  ))}
                 </div>
               )}
             </motion.div>
