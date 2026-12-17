@@ -3,14 +3,15 @@ import { NextRequest, NextResponse } from 'next/server';
 
 export const maxDuration = 60;
 
-function dataUrlToBlob(dataUrl: string): Blob {
+function splitDataUrl(dataUrl: string): { mimeType: string; base64: string; blob: Blob } {
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) {
     throw new Error('Invalid image data URL');
   }
-  const mime = match[1];
-  const buffer = Buffer.from(match[2], 'base64');
-  return new Blob([buffer], { type: mime });
+  const mimeType = match[1];
+  const base64 = match[2];
+  const buffer = Buffer.from(base64, 'base64');
+  return { mimeType, base64, blob: new Blob([buffer], { type: mimeType }) };
 }
 
 function extractCandidateUrls(data: unknown, rootUrl?: string): string[] {
@@ -79,6 +80,84 @@ async function fetchAsDataUrl(
   throw new Error('Could not download generated image from the Try-On Space.');
 }
 
+async function runNanoBananaTryOn(params: {
+  apiKey: string;
+  personImageDataUrl: string;
+  garments: Array<{ label: string; description: string; imageDataUrl: string }>;
+}): Promise<string> {
+  const { apiKey, personImageDataUrl, garments } = params;
+  const person = splitDataUrl(personImageDataUrl);
+
+  const parts: Array<Record<string, unknown>> = [
+    {
+      text: `Create a photorealistic virtual try-on photograph.
+Keep the EXACT same person (face, hair, skin tone, body proportions, pose) and EXACT same room/background from Image 1.
+Dress this person realistically in the following wardrobe pieces shown in the subsequent reference images:
+${garments.map((g, i) => `- Image ${i + 2} (${g.label}): ${g.description}`).join('\n')}
+Preserve fabric texture, silhouette, natural draping, and realistic lighting. Output one single high-resolution photograph.`,
+    },
+    { inline_data: { mime_type: person.mimeType, data: person.base64 } },
+  ];
+
+  for (const g of garments) {
+    if (!g.imageDataUrl.startsWith('data:image/')) continue;
+    const parsed = splitDataUrl(g.imageDataUrl);
+    parts.push({ inline_data: { mime_type: parsed.mimeType, data: parsed.base64 } });
+  }
+
+  const imageModels = [
+    'gemini-3.1-flash-image',
+    'gemini-3.1-flash-image-preview',
+    'gemini-2.5-flash-image',
+  ];
+
+  let lastStatus = 500;
+  let lastMsg = '';
+
+  for (const model of imageModels) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            responseModalities: ['IMAGE', 'TEXT'],
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      lastStatus = res.status;
+      lastMsg = await res.text();
+      continue;
+    }
+
+    const data = await res.json();
+    const respParts = data?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(respParts)) {
+      for (const p of respParts) {
+        const inline = p?.inlineData || p?.inline_data;
+        if (inline?.data) {
+          const mime = inline.mimeType || inline.mime_type || 'image/png';
+          return `data:${mime};base64,${inline.data}`;
+        }
+      }
+    }
+  }
+
+  if (lastStatus === 429) {
+    throw new Error(
+      'Nano Banana API quota is 0 on free keys without Google AI Pro developer credits claimed in Google AI Studio. Claim your AI Pro credits in AI Studio -> Billing, or switch to FASHN VTON 1.5 (100% Free).'
+    );
+  }
+  throw new Error(`Nano Banana unavailable (${lastStatus}): ${lastMsg.slice(0, 140)}`);
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -86,24 +165,58 @@ export async function POST(req: NextRequest) {
     const garmentImageDataUrl = String(body?.garmentImageDataUrl ?? '');
     const garmentDescription = String(body?.garmentDescription ?? 'stylish garment');
     const garmentCategory = String(body?.garmentCategory ?? 'tops');
-    const spaceChoice = String(body?.space ?? 'yisol/IDM-VTON');
+    const spaceChoice = String(body?.space ?? 'fashn-ai/fashn-vton-1.5');
+    const garments = Array.isArray(body?.garments) ? body.garments : [];
     const hfToken =
       String(body?.hfTokenOverride ?? '').trim() ||
       process.env.HF_TOKEN?.trim() ||
       undefined;
+    const geminiKey =
+      String(body?.geminiApiKeyOverride ?? '').trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      '';
 
-    if (
-      !personImageDataUrl.startsWith('data:image/') ||
-      !garmentImageDataUrl.startsWith('data:image/')
-    ) {
+    if (!personImageDataUrl.startsWith('data:image/')) {
       return NextResponse.json(
-        { error: 'Please upload a personal reference photo and select a garment photo.' },
+        { error: 'Please upload a personal reference photo first.' },
         { status: 400 }
       );
     }
 
-    const personBlob = dataUrlToBlob(personImageDataUrl);
-    const garmentBlob = dataUrlToBlob(garmentImageDataUrl);
+    if (spaceChoice === 'gemini-nano-banana') {
+      if (!geminiKey) {
+        return NextResponse.json(
+          { error: 'Add a Gemini API key first, or use FASHN VTON 1.5 (Free).' },
+          { status: 400 }
+        );
+      }
+      const list =
+        garments.length > 0
+          ? garments
+          : [
+              {
+                label: garmentCategory,
+                description: garmentDescription,
+                imageDataUrl: garmentImageDataUrl,
+              },
+            ];
+      const imgUrl = await runNanoBananaTryOn({
+        apiKey: geminiKey,
+        personImageDataUrl,
+        garments: list,
+      });
+      return NextResponse.json({ imageUrl: imgUrl, space: spaceChoice });
+    }
+
+    if (!garmentImageDataUrl.startsWith('data:image/')) {
+      return NextResponse.json(
+        { error: 'Please select a valid garment photo.' },
+        { status: 400 }
+      );
+    }
+
+    const personBlob = splitDataUrl(personImageDataUrl).blob;
+    const garmentBlob = splitDataUrl(garmentImageDataUrl).blob;
 
     const connectOptions = hfToken
       ? { token: hfToken as `hf_${string}` }
@@ -111,6 +224,13 @@ export async function POST(req: NextRequest) {
 
     let resultData: unknown;
     let spaceRoot: string | undefined;
+
+    const fashnCategory =
+      garmentCategory === 'dresses'
+        ? 'one-pieces'
+        : garmentCategory === 'bottoms'
+          ? 'bottoms'
+          : 'tops';
 
     const leffaGarmentType =
       garmentCategory === 'dresses'
@@ -129,14 +249,28 @@ export async function POST(req: NextRequest) {
           ? 'lower'
           : 'upper';
 
-    if (spaceChoice === 'franciszzj/Leffa') {
+    if (spaceChoice === 'fashn-ai/fashn-vton-1.5') {
+      const client = await Client.connect('fashn-ai/fashn-vton-1.5', connectOptions);
+      spaceRoot = client.config?.root;
+      const result = await client.predict('/try_on', [
+        handle_file(personBlob),
+        handle_file(garmentBlob),
+        fashnCategory,
+        'flat-lay',
+        22,
+        1.5,
+        42,
+        true,
+      ]);
+      resultData = result.data;
+    } else if (spaceChoice === 'franciszzj/Leffa') {
       const client = await Client.connect('franciszzj/Leffa', connectOptions);
       spaceRoot = client.config?.root;
       const result = await client.predict('/leffa_predict_vt', [
         handle_file(personBlob),
         handle_file(garmentBlob),
         false,
-        30,
+        20,
         2.5,
         42,
         leffaModelType,
@@ -164,7 +298,7 @@ export async function POST(req: NextRequest) {
         handle_file(personBlob),
         handle_file(garmentBlob),
         catType,
-        50,
+        32,
         2.5,
         42,
       ]);
@@ -178,7 +312,7 @@ export async function POST(req: NextRequest) {
         garmentDescription,
         true,
         false,
-        30,
+        20,
         42,
       ]);
       resultData = result.data;
@@ -196,7 +330,7 @@ export async function POST(req: NextRequest) {
       err instanceof Error ? err.message : 'Virtual Try-On Space unavailable';
     return NextResponse.json(
       {
-        error: `Free public Try-On queue is currently busy or sleeping (${message}). Try switching to Leffa / CatVTON below, or enjoy the Instant Lookbook.`,
+        error: message,
       },
       { status: 503 }
     );

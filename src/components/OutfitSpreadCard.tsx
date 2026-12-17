@@ -40,7 +40,7 @@ export function OutfitSpreadCard({
 }: OutfitSpreadCardProps) {
   const [showTheory, setShowTheory] = useState(false);
   const [showTryOnModal, setShowTryOnModal] = useState(false);
-  const [tryOnSpace, setTryOnSpace] = useState<string>('yisol/IDM-VTON');
+  const [tryOnSpace, setTryOnSpace] = useState<string>('fashn-ai/fashn-vton-1.5');
   const [tryOnTarget, setTryOnTarget] = useState<'full' | 'top' | 'bottom' | 'outer' | 'dress'>('full');
   const [tryOnStatus, setTryOnStatus] = useState<string | null>(null);
   const [tryOnLoading, setTryOnLoading] = useState(false);
@@ -122,6 +122,7 @@ export function OutfitSpreadCard({
     garmentDescription: string;
     garmentCategory: string;
     space: string;
+    garments?: Array<{ label: string; description: string; imageDataUrl: string }>;
   }): Promise<string> {
     let lastErr: Error | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -136,6 +137,7 @@ export function OutfitSpreadCard({
           body: JSON.stringify({
             ...payload,
             hfTokenOverride: profile.hfTokenOverride,
+            geminiApiKeyOverride: profile.geminiApiKeyOverride,
           }),
         });
         const data = await res.json();
@@ -173,7 +175,37 @@ export function OutfitSpreadCard({
       setTryOnError(null);
       const basePersonPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 700);
 
-      // Chained 2-step Full Look (Top + Bottom)
+      // Single-shot multi-garment generation with Nano Banana (Gemini Image)
+      if (tryOnSpace === 'gemini-nano-banana') {
+        setTryOnStatus('Composing full outfit + accessories with Nano Banana...');
+        const chosenItems =
+          resolvedTarget === 'full'
+            ? [top, bottom, outer, shoes, bag, ...jewels].filter(Boolean) as WardrobeItem[]
+            : [primaryGarment];
+        const garmentsPayload = await Promise.all(
+          chosenItems.map(async (item) => ({
+            label: item.category,
+            description: `${item.name} (${item.fabric}, ${item.colors.join(' ')})`,
+            imageDataUrl: await downscaleDataUrl(item.imageDataUrl, 560),
+          }))
+        );
+        const imageUrl = await callTryOnWithRetry({
+          personImageDataUrl: basePersonPng,
+          garmentImageDataUrl: garmentsPayload[0]?.imageDataUrl || '',
+          garmentDescription: outfit.title,
+          garmentCategory: primaryGarment.category,
+          space: 'gemini-nano-banana',
+          garments: garmentsPayload,
+        });
+        onUpdateOutfit({
+          ...outfit,
+          isSaved: true,
+          tryOnImageUrl: imageUrl,
+        });
+        return;
+      }
+
+      // Chained 2-step Full Look (Top + Bottom) on free Hugging Face GPUs
       if (resolvedTarget === 'full' && top && bottom) {
         setTryOnStatus(`Step 1/2: Putting on ${top.name}...`);
         const topPng = await downscaleDataUrl(top.imageDataUrl, 700);
@@ -185,19 +217,20 @@ export function OutfitSpreadCard({
           space: tryOnSpace,
         });
 
-        // Save Step 1 immediately so top progress isn't lost if Step 2 queue is busy
         onUpdateOutfit({
           ...outfit,
           isSaved: true,
           tryOnImageUrl: step1Image,
         });
 
-        setTryOnStatus(`Step 2/2: Pairing ${bottom.name} via Leffa...`);
+        setTryOnStatus(`Step 2/2: Pairing ${bottom.name}...`);
         const bottomPng = await downscaleDataUrl(bottom.imageDataUrl, 700);
         const step1Compressed = await downscaleDataUrl(step1Image, 700);
         try {
           const lowerEngine =
-            tryOnSpace === 'zhengchong/CatVTON' ? 'zhengchong/CatVTON' : 'franciszzj/Leffa';
+            tryOnSpace === 'franciszzj/Leffa' || tryOnSpace === 'zhengchong/CatVTON'
+              ? tryOnSpace
+              : 'fashn-ai/fashn-vton-1.5';
           const finalImage = await callTryOnWithRetry({
             personImageDataUrl: step1Compressed,
             garmentImageDataUrl: bottomPng,
@@ -212,7 +245,7 @@ export function OutfitSpreadCard({
           });
         } catch (step2Err) {
           setTryOnError(
-            `Top preview saved! Bottom layer (${bottom.name}) couldn't finish because the free Leffa GPU queue was busy—tap "Bottom Only" to add the pants next (${
+            `Top preview saved! Bottom layer (${bottom.name}) couldn't finish because the free GPU queue was busy—tap "Bottom Only" to add the pants next (${
               step2Err instanceof Error ? step2Err.message : 'busy'
             }).`
           );
@@ -225,7 +258,7 @@ export function OutfitSpreadCard({
       const engineForPiece =
         targetItem.category === 'bottoms' &&
         (tryOnSpace === 'yisol/IDM-VTON' || tryOnSpace === 'Kwai-Kolors/Kolors-Virtual-Try-On')
-          ? 'franciszzj/Leffa'
+          ? 'fashn-ai/fashn-vton-1.5'
           : tryOnSpace;
 
       setTryOnStatus(`Trying on ${targetItem.name}...`);
@@ -685,12 +718,18 @@ export function OutfitSpreadCard({
                       onChange={(e) => setTryOnSpace(e.target.value)}
                       className="min-h-[44px] rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] px-3.5 text-[13px] text-[var(--at-ink)]"
                     >
-                      <option value="yisol/IDM-VTON">IDM-VTON (Best overall balance)</option>
-                      <option value="franciszzj/Leffa">Leffa (Latest texture &amp; pose transfer)</option>
-                      <option value="Kwai-Kolors/Kolors-Virtual-Try-On">
-                        Kolors Virtual Try-On (Best posture)
+                      <option value="fashn-ai/fashn-vton-1.5">
+                        FASHN VTON 1.5 (Fast &amp; Free · Tops + Bottoms)
                       </option>
-                      <option value="zhengchong/CatVTON">CatVTON (Lightweight &amp; fast)</option>
+                      <option value="gemini-nano-banana">
+                        Nano Banana (5s Full Outfit · Uses AI Studio Credits)
+                      </option>
+                      <option value="franciszzj/Leffa">Leffa (Free · Texture &amp; Pose)</option>
+                      <option value="yisol/IDM-VTON">IDM-VTON (Free · Tops &amp; Dresses)</option>
+                      <option value="Kwai-Kolors/Kolors-Virtual-Try-On">
+                        Kolors Virtual Try-On (Free)
+                      </option>
+                      <option value="zhengchong/CatVTON">CatVTON (Free · Lightweight)</option>
                     </select>
                   </div>
 
