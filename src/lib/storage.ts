@@ -50,11 +50,13 @@ export async function loadAtelierState(): Promise<{
   profile: AtelierProfile;
   items: WardrobeItem[];
   outfits: CuratedOutfit[];
+  recentOutfits: CuratedOutfit[];
   journal: JournalEntry[];
 }> {
   const db = await getDb();
   const profileRow = await db.get('meta', 'profile');
   const initializedRow = await db.get('meta', 'initialized');
+  const recentRow = await db.get('meta', 'recent_outfits');
 
   const profile: AtelierProfile = {
     ...DEFAULT_PROFILE,
@@ -65,6 +67,9 @@ export async function loadAtelierState(): Promise<{
   const outfits = ((await db.getAll('outfits')) as CuratedOutfit[]).sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
   );
+  const recentOutfits = Array.isArray(recentRow?.value)
+    ? (recentRow.value as CuratedOutfit[])
+    : [];
   const journal = ((await db.getAll('journal')) as JournalEntry[]).sort((a, b) =>
     b.date.localeCompare(a.date)
   );
@@ -84,7 +89,12 @@ export async function loadAtelierState(): Promise<{
 
   items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
-  return { profile, items, outfits, journal };
+  return { profile, items, outfits, recentOutfits, journal };
+}
+
+export async function saveRecentOutfits(recent: CuratedOutfit[]): Promise<void> {
+  const db = await getDb();
+  await db.put('meta', { key: 'recent_outfits', value: recent.slice(0, 10) });
 }
 
 export async function saveProfile(profile: AtelierProfile): Promise<void> {

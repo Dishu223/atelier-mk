@@ -18,6 +18,7 @@ import {
   loadAtelierState,
   restoreSampleItems,
   saveProfile,
+  saveRecentOutfits,
   upsertItem,
   upsertJournalEntry,
   upsertOutfit,
@@ -48,6 +49,7 @@ export function AtelierShell() {
     setProfile(state.profile);
     setItems(state.items);
     setOutfits(state.outfits);
+    setGeneratedOutfits(state.recentOutfits);
     setJournal(state.journal);
     applyThemeCssVars(state.profile.themeId);
     setReady(true);
@@ -60,6 +62,7 @@ export function AtelierShell() {
       setProfile(state.profile);
       setItems(state.items);
       setOutfits(state.outfits);
+      setGeneratedOutfits(state.recentOutfits);
       setJournal(state.journal);
       applyThemeCssVars(state.profile.themeId);
       setReady(true);
@@ -129,9 +132,11 @@ export function AtelierShell() {
       const exists = prev.some((o) => o.id === updated.id);
       return exists ? prev.map((o) => (o.id === updated.id ? updated : o)) : [updated, ...prev];
     });
-    setGeneratedOutfits((prev) =>
-      prev.map((o) => (o.id === updated.id ? updated : o))
-    );
+    setGeneratedOutfits((prev) => {
+      const next = prev.map((o) => (o.id === updated.id ? updated : o));
+      saveRecentOutfits(next);
+      return next;
+    });
     await upsertOutfit(updated);
   }
 
@@ -140,10 +145,17 @@ export function AtelierShell() {
       const exists = prev.some((o) => o.id === outfit.id);
       return exists ? prev.map((o) => (o.id === outfit.id ? outfit : o)) : [outfit, ...prev];
     });
-    setGeneratedOutfits((prev) =>
-      prev.map((o) => (o.id === outfit.id ? outfit : o))
-    );
+    setGeneratedOutfits((prev) => {
+      const next = prev.map((o) => (o.id === outfit.id ? outfit : o));
+      saveRecentOutfits(next);
+      return next;
+    });
     await upsertOutfit(outfit);
+  }
+
+  function handleSetGeneratedOutfits(nextOutfits: CuratedOutfit[]) {
+    setGeneratedOutfits(nextOutfits);
+    saveRecentOutfits(nextOutfits);
   }
 
   async function handleMarkWorn(outfit: CuratedOutfit) {
@@ -250,7 +262,7 @@ export function AtelierShell() {
             items={items}
             itemsById={itemsById}
             generatedOutfits={generatedOutfits}
-            onSetGeneratedOutfits={setGeneratedOutfits}
+            onSetGeneratedOutfits={handleSetGeneratedOutfits}
             onSaveToggle={handleSaveToggle}
             onMarkWorn={handleMarkWorn}
             onUpdateOutfit={handleUpdateOutfit}

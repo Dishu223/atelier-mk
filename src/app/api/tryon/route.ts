@@ -112,12 +112,16 @@ export async function POST(req: NextRequest) {
     let resultData: unknown;
     let spaceRoot: string | undefined;
 
-    const leffaType =
+    const leffaGarmentType =
       garmentCategory === 'dresses'
         ? 'dresses'
         : garmentCategory === 'bottoms'
           ? 'lower_body'
           : 'upper_body';
+    const leffaModelType =
+      garmentCategory === 'dresses' || garmentCategory === 'bottoms'
+        ? 'dress_code'
+        : 'viton_hd';
     const catType =
       garmentCategory === 'dresses'
         ? 'overall'
@@ -135,8 +139,9 @@ export async function POST(req: NextRequest) {
         30,
         2.5,
         42,
-        leffaType,
-        'viton_hd',
+        leffaModelType,
+        leffaGarmentType,
+        false,
       ]);
       resultData = result.data;
     } else if (spaceChoice === 'Kwai-Kolors/Kolors-Virtual-Try-On') {

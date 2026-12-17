@@ -41,6 +41,8 @@ export function OutfitSpreadCard({
   const [showTheory, setShowTheory] = useState(false);
   const [showTryOnModal, setShowTryOnModal] = useState(false);
   const [tryOnSpace, setTryOnSpace] = useState<string>('yisol/IDM-VTON');
+  const [tryOnTarget, setTryOnTarget] = useState<'full' | 'top' | 'bottom' | 'outer' | 'dress'>('full');
+  const [tryOnStatus, setTryOnStatus] = useState<string | null>(null);
   const [tryOnLoading, setTryOnLoading] = useState(false);
   const [tryOnError, setTryOnError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -61,7 +63,26 @@ export function OutfitSpreadCard({
     .map((id) => itemsById.get(id))
     .filter(Boolean) as WardrobeItem[];
 
-  const primaryGarment = dress || top || outer || bottom;
+  const hasFullSeparates = Boolean(top && bottom);
+  const resolvedTarget =
+    tryOnTarget === 'full' && !hasFullSeparates
+      ? dress
+        ? 'dress'
+        : top
+          ? 'top'
+          : bottom
+            ? 'bottom'
+            : 'outer'
+      : tryOnTarget;
+
+  const primaryGarment =
+    resolvedTarget === 'bottom'
+      ? bottom || top || dress || outer
+      : resolvedTarget === 'outer'
+        ? outer || top || dress || bottom
+        : resolvedTarget === 'dress'
+          ? dress || top || outer || bottom
+          : top || dress || outer || bottom;
 
   const allDisplaySlots: Array<{ label: string; item: WardrobeItem; span?: string }> = [];
   if (dress) {
@@ -95,6 +116,48 @@ export function OutfitSpreadCard({
     }
   }
 
+  async function callTryOnWithRetry(payload: {
+    personImageDataUrl: string;
+    garmentImageDataUrl: string;
+    garmentDescription: string;
+    garmentCategory: string;
+    space: string;
+  }): Promise<string> {
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0) {
+          setTryOnStatus('Waking up free Try-On studio, retrying...');
+          await new Promise((r) => setTimeout(r, 1400));
+        }
+        const res = await fetch('/api/tryon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            hfTokenOverride: profile.hfTokenOverride,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.imageUrl) {
+          throw new Error(data.error || 'Could not generate try-on preview.');
+        }
+        return String(data.imageUrl);
+      } catch (err) {
+        lastErr = err instanceof Error ? err : new Error('Network error during Try-On');
+      }
+    }
+    throw lastErr ?? new Error('Try-On failed.');
+  }
+
+  function handleDownloadTryOn() {
+    if (!outfit.tryOnImageUrl) return;
+    const a = document.createElement('a');
+    a.href = outfit.tryOnImageUrl;
+    a.download = `${outfit.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-tryon.png`;
+    a.click();
+  }
+
   async function handleRunVirtualTryOn() {
     if (!profile.bodyPhotoDataUrl) {
       onUploadBodyPhotoNeeded?.();
@@ -108,36 +171,83 @@ export function OutfitSpreadCard({
     try {
       setTryOnLoading(true);
       setTryOnError(null);
-      // Ensure even starter SVG pieces rasterize to PNG cleanly for the API
-      const garmentPng = await downscaleDataUrl(primaryGarment.imageDataUrl, 768);
-      const personPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 768);
+      const basePersonPng = await downscaleDataUrl(profile.bodyPhotoDataUrl, 700);
 
-      const res = await fetch('/api/tryon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          personImageDataUrl: personPng,
-          garmentImageDataUrl: garmentPng,
-          garmentDescription: `${primaryGarment.name}, ${primaryGarment.fabric}, ${primaryGarment.colors.join(' ')}`,
-          garmentCategory: primaryGarment.category,
+      // Chained 2-step Full Look (Top + Bottom)
+      if (resolvedTarget === 'full' && top && bottom) {
+        setTryOnStatus(`Step 1/2: Putting on ${top.name}...`);
+        const topPng = await downscaleDataUrl(top.imageDataUrl, 700);
+        const step1Image = await callTryOnWithRetry({
+          personImageDataUrl: basePersonPng,
+          garmentImageDataUrl: topPng,
+          garmentDescription: `${top.name}, ${top.fabric}, ${top.colors.join(' ')}`,
+          garmentCategory: top.category,
           space: tryOnSpace,
-          hfTokenOverride: profile.hfTokenOverride,
-        }),
-      });
+        });
 
-      const data = await res.json();
-      if (!res.ok || !data.imageUrl) {
-        throw new Error(data.error || 'Could not generate try-on preview.');
+        // Save Step 1 immediately so top progress isn't lost if Step 2 queue is busy
+        onUpdateOutfit({
+          ...outfit,
+          isSaved: true,
+          tryOnImageUrl: step1Image,
+        });
+
+        setTryOnStatus(`Step 2/2: Pairing ${bottom.name} via Leffa...`);
+        const bottomPng = await downscaleDataUrl(bottom.imageDataUrl, 700);
+        const step1Compressed = await downscaleDataUrl(step1Image, 700);
+        try {
+          const lowerEngine =
+            tryOnSpace === 'zhengchong/CatVTON' ? 'zhengchong/CatVTON' : 'franciszzj/Leffa';
+          const finalImage = await callTryOnWithRetry({
+            personImageDataUrl: step1Compressed,
+            garmentImageDataUrl: bottomPng,
+            garmentDescription: `${bottom.name}, ${bottom.fabric}, ${bottom.colors.join(' ')}`,
+            garmentCategory: 'bottoms',
+            space: lowerEngine,
+          });
+          onUpdateOutfit({
+            ...outfit,
+            isSaved: true,
+            tryOnImageUrl: finalImage,
+          });
+        } catch (step2Err) {
+          setTryOnError(
+            `Top preview saved! Bottom layer (${bottom.name}) couldn't finish because the free Leffa GPU queue was busy—tap "Bottom Only" to add the pants next (${
+              step2Err instanceof Error ? step2Err.message : 'busy'
+            }).`
+          );
+        }
+        return;
       }
+
+      // Single-piece try-on (Top Only, Bottom Only, Dress, or Outerwear)
+      const targetItem = primaryGarment;
+      const engineForPiece =
+        targetItem.category === 'bottoms' &&
+        (tryOnSpace === 'yisol/IDM-VTON' || tryOnSpace === 'Kwai-Kolors/Kolors-Virtual-Try-On')
+          ? 'franciszzj/Leffa'
+          : tryOnSpace;
+
+      setTryOnStatus(`Trying on ${targetItem.name}...`);
+      const garmentPng = await downscaleDataUrl(targetItem.imageDataUrl, 700);
+      const imageUrl = await callTryOnWithRetry({
+        personImageDataUrl: basePersonPng,
+        garmentImageDataUrl: garmentPng,
+        garmentDescription: `${targetItem.name}, ${targetItem.fabric}, ${targetItem.colors.join(' ')}`,
+        garmentCategory: targetItem.category,
+        space: engineForPiece,
+      });
 
       onUpdateOutfit({
         ...outfit,
-        tryOnImageUrl: data.imageUrl,
+        isSaved: true,
+        tryOnImageUrl: imageUrl,
       });
     } catch (err) {
       setTryOnError(err instanceof Error ? err.message : 'Virtual Try-On busy right now.');
     } finally {
       setTryOnLoading(false);
+      setTryOnStatus(null);
     }
   }
 
@@ -236,18 +346,27 @@ export function OutfitSpreadCard({
             />
             <div className="flex-1 min-w-0">
               <p className="font-archive text-[10px] tracking-[0.16em] uppercase text-[var(--at-accent)]">
-                Visual Presentation Ready
+                Saved in Lookbook
               </p>
               <p className="text-[13px] text-[var(--at-ink)] font-medium mt-0.5">
                 Generated Look Preview
               </p>
-              <button
-                type="button"
-                onClick={() => setShowTryOnModal(true)}
-                className="mt-1 text-[12px] underline underline-offset-4 text-[var(--at-ink-secondary)] hover:text-[var(--at-ink)]"
-              >
-                Open Full Preview
-              </button>
+              <div className="mt-1 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowTryOnModal(true)}
+                  className="text-[12px] underline underline-offset-4 text-[var(--at-ink-secondary)] hover:text-[var(--at-ink)]"
+                >
+                  Open Full Preview
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadTryOn}
+                  className="text-[12px] underline underline-offset-4 text-[var(--at-accent)]"
+                >
+                  Download Photo
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -419,6 +538,75 @@ export function OutfitSpreadCard({
                 </div>
               ) : (
                 <div className="space-y-4">
+                  {/* Piece Selector Pills */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {hasFullSeparates && (
+                      <button
+                        type="button"
+                        onClick={() => setTryOnTarget('full')}
+                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                          resolvedTarget === 'full'
+                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                        }`}
+                      >
+                        Full Look (Top + Bottom)
+                      </button>
+                    )}
+                    {top && (
+                      <button
+                        type="button"
+                        onClick={() => setTryOnTarget('top')}
+                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                          resolvedTarget === 'top'
+                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                        }`}
+                      >
+                        Top Only
+                      </button>
+                    )}
+                    {bottom && (
+                      <button
+                        type="button"
+                        onClick={() => setTryOnTarget('bottom')}
+                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                          resolvedTarget === 'bottom'
+                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                        }`}
+                      >
+                        Bottom Only
+                      </button>
+                    )}
+                    {dress && (
+                      <button
+                        type="button"
+                        onClick={() => setTryOnTarget('dress')}
+                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                          resolvedTarget === 'dress'
+                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                        }`}
+                      >
+                        Dress
+                      </button>
+                    )}
+                    {outer && (
+                      <button
+                        type="button"
+                        onClick={() => setTryOnTarget('outer')}
+                        className={`min-h-[36px] px-3 rounded-full border text-[11px] font-medium transition-colors ${
+                          resolvedTarget === 'outer'
+                            ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                            : 'border-[var(--at-border)] text-[var(--at-ink-secondary)]'
+                        }`}
+                      >
+                        Layer
+                      </button>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-2 gap-3">
                     <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-2.5 text-center">
                       <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-1.5">
@@ -432,23 +620,48 @@ export function OutfitSpreadCard({
                     </div>
                     <div className="rounded-2xl border border-[var(--at-border)] bg-[var(--at-bg)] p-2.5 text-center">
                       <p className="font-archive text-[9px] uppercase tracking-[0.16em] text-[var(--at-ink-muted)] mb-1.5">
-                        Featured Piece
+                        {resolvedTarget === 'full' ? 'Top + Bottom' : 'Featured Piece'}
                       </p>
-                      {primaryGarment && (
-                        <img
-                          src={primaryGarment.imageDataUrl}
-                          alt={primaryGarment.name}
-                          className="h-44 w-full object-contain rounded-xl"
-                        />
+                      {resolvedTarget === 'full' && top && bottom ? (
+                        <div className="h-44 grid grid-cols-2 gap-1.5 items-center">
+                          <img
+                            src={top.imageDataUrl}
+                            alt={top.name}
+                            className="max-h-40 w-full object-contain rounded-lg"
+                          />
+                          <img
+                            src={bottom.imageDataUrl}
+                            alt={bottom.name}
+                            className="max-h-40 w-full object-contain rounded-lg"
+                          />
+                        </div>
+                      ) : (
+                        primaryGarment && (
+                          <img
+                            src={primaryGarment.imageDataUrl}
+                            alt={primaryGarment.name}
+                            className="h-44 w-full object-contain rounded-xl"
+                          />
+                        )
                       )}
                     </div>
                   </div>
 
                   {outfit.tryOnImageUrl && (
-                    <div className="rounded-2xl border border-[var(--at-border-strong)] bg-[var(--at-bg)] p-3 text-center">
-                      <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-accent)] mb-2">
-                        Generated Try-On Result
-                      </p>
+                    <div className="rounded-2xl border border-[var(--at-border-strong)] bg-[var(--at-bg)] p-3 text-center space-y-2.5">
+                      <div className="flex items-center justify-between px-1">
+                        <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-accent)]">
+                          Generated Try-On · Saved
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleDownloadTryOn}
+                          className="min-h-[34px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                          <span>Download Photo</span>
+                        </button>
+                      </div>
                       <img
                         src={outfit.tryOnImageUrl}
                         alt="Generated try-on"
@@ -496,7 +709,7 @@ export function OutfitSpreadCard({
                     {tryOnLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Developing Preview (~20-40s on free GPU)...</span>
+                        <span>{tryOnStatus || 'Developing Preview (~20-40s on free GPU)...'}</span>
                       </>
                     ) : (
                       <>
