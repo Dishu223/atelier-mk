@@ -320,6 +320,25 @@ export function LookbookJournal({
               </div>
             </div>
 
+            <div className="flex flex-wrap gap-1.5">
+              {['Grounded & calm', 'Confident presence', 'Cozy armor', 'Distracted by fit'].map(
+                (chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() =>
+                      setNoteReflection((prev) =>
+                        prev.includes(chip) ? prev : prev ? `${prev} · ${chip}` : chip
+                      )
+                    }
+                    className="min-h-[32px] px-3 rounded-full border border-[var(--at-border)] bg-[var(--at-surface-soft)]/60 hover:border-[var(--at-accent)] text-[11px] text-[var(--at-ink-secondary)]"
+                  >
+                    + {chip}
+                  </button>
+                )
+              )}
+            </div>
+
             <textarea
               rows={2}
               required
@@ -464,7 +483,9 @@ export function LookbookJournal({
                       {item.name}
                     </p>
                     <p className="font-archive text-[10px] text-[var(--at-accent)] mt-0.5">
-                      {cpw.toFixed(2)} / wear ({item.wearCount || 0}x)
+                      {item.wearCount === 0
+                        ? `${cpw.toFixed(0)} · unworn`
+                        : `${cpw.toFixed(2)} / wear (${item.wearCount}x)`}
                     </p>
                   </div>
                 ))}

@@ -42,7 +42,18 @@ export function AtelierShell() {
   const [showSettings, setShowSettings] = useState(false);
   const [anchorItemId, setAnchorItemId] = useState<string | null>(null);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'synced'>('idle');
+  const [undoToast, setUndoToast] = useState<{
+    message: string;
+    onUndo: () => Promise<void>;
+  } | null>(null);
   const pushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function showUndo(message: string, onUndo: () => Promise<void>) {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoToast({ message, onUndo });
+    undoTimerRef.current = setTimeout(() => setUndoToast(null), 6000);
+  }
 
   function handleStyleAroundItem(itemId: string) {
     setAnchorItemId(itemId);
@@ -99,8 +110,8 @@ export function AtelierShell() {
 
       if (isCloudSyncConfigured(state.profile)) {
         setSyncState('syncing');
-        const pulled = await checkAndAutoPullFromSupabase(state.profile);
-        if (pulled && active) {
+        const pullStatus = await checkAndAutoPullFromSupabase(state.profile);
+        if (pullStatus === 'pulled' && active) {
           const fresh = await loadAtelierState();
           if (!active) return;
           setProfile(fresh.profile);
@@ -110,7 +121,9 @@ export function AtelierShell() {
           setJournal(fresh.journal);
           applyThemeCssVars(fresh.profile.themeId);
         }
-        if (active) setSyncState('synced');
+        if (active) {
+          setSyncState(pullStatus === 'error' ? 'idle' : 'synced');
+        }
       }
     });
     if ('serviceWorker' in navigator) {
@@ -119,6 +132,7 @@ export function AtelierShell() {
     return () => {
       active = false;
       if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
     };
   }, []);
 
@@ -158,9 +172,17 @@ export function AtelierShell() {
   }
 
   async function handleDeleteItem(id: string) {
+    const removed = itemsById.get(id);
     setItems((prev) => prev.filter((p) => p.id !== id));
     await deleteItem(id);
     scheduleCloudPush(profile);
+    if (removed) {
+      showUndo(`Removed "${removed.name}"`, async () => {
+        setItems((prev) => [removed, ...prev]);
+        await upsertItem(removed);
+        scheduleCloudPush(profile);
+      });
+    }
   }
 
   async function handleClearSamples() {
@@ -257,9 +279,17 @@ export function AtelierShell() {
   }
 
   async function handleDeleteJournal(id: string) {
+    const removed = journal.find((e) => e.id === id);
     setJournal((prev) => prev.filter((e) => e.id !== id));
     await deleteJournalEntry(id);
     scheduleCloudPush(profile);
+    if (removed) {
+      showUndo(`Deleted journal note`, async () => {
+        setJournal((prev) => [removed, ...prev]);
+        await upsertJournalEntry(removed);
+        scheduleCloudPush(profile);
+      });
+    }
   }
 
   if (!ready) {
@@ -377,6 +407,26 @@ export function AtelierShell() {
           />
         )}
       </main>
+
+      {/* Undo Soft-Delete Toast */}
+      {undoToast && (
+        <div className="fixed bottom-24 left-4 right-4 z-50 flex justify-center pointer-events-none">
+          <div className="pointer-events-auto rounded-full border border-[var(--at-border-strong)] bg-[var(--at-ink)] text-[var(--at-surface)] px-4 py-2.5 shadow-lg flex items-center gap-3 text-[12px]">
+            <span>{undoToast.message}</span>
+            <button
+              type="button"
+              onClick={async () => {
+                const fn = undoToast.onUndo;
+                setUndoToast(null);
+                await fn();
+              }}
+              className="font-semibold underline underline-offset-2 text-[var(--at-accent-soft)]"
+            >
+              Undo
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Floating Bottom Thumb-Zone Navigation Bar (iOS safe-area aware) */}
       <nav

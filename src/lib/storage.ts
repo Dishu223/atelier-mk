@@ -261,10 +261,16 @@ export async function pullWorkspaceFromSupabase(
   }
 
   const incoming = data.payload as AtelierBackupPayload;
-  // Preserve device-local connection credentials and local body photo if cloud didn't have one
+  // Preserve device-local connection credentials, body photo, and reference poses
+  const mergedPoses =
+    incoming.profile.referencePhotos && incoming.profile.referencePhotos.length > 0
+      ? incoming.profile.referencePhotos
+      : profile.referencePhotos;
+
   incoming.profile = {
     ...incoming.profile,
     bodyPhotoDataUrl: incoming.profile.bodyPhotoDataUrl || profile.bodyPhotoDataUrl,
+    referencePhotos: mergedPoses,
     geminiApiKeyOverride: profile.geminiApiKeyOverride,
     hfTokenOverride: profile.hfTokenOverride,
     supabaseUrl: profile.supabaseUrl,
@@ -279,9 +285,9 @@ export async function pullWorkspaceFromSupabase(
 
 export async function checkAndAutoPullFromSupabase(
   profile: AtelierProfile
-): Promise<boolean> {
+): Promise<'pulled' | 'up-to-date' | 'error'> {
   const { url, anonKey, roomId } = getSupabaseCredentials(profile);
-  if (!url || !anonKey || !roomId) return false;
+  if (!url || !anonKey || !roomId) return 'error';
   try {
     const supabase = createClient(url, anonKey);
     const { data, error } = await supabase
@@ -290,17 +296,17 @@ export async function checkAndAutoPullFromSupabase(
       .eq('room_code', roomId)
       .single();
 
-    if (error || !data?.updated_at) return false;
+    if (error || !data?.updated_at) return 'error';
 
     const cloudTime = Date.parse(String(data.updated_at));
     const localTime = profile.lastSyncedAt ? Date.parse(profile.lastSyncedAt) : 0;
 
     if (!Number.isNaN(cloudTime) && cloudTime > localTime) {
       await pullWorkspaceFromSupabase(profile);
-      return true;
+      return 'pulled';
     }
-    return false;
+    return 'up-to-date';
   } catch {
-    return false;
+    return 'error';
   }
 }

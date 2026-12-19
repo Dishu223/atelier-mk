@@ -101,6 +101,7 @@ export async function POST(req: NextRequest) {
 CURRENT REQUEST FROM ${displayName.toUpperCase()}:
 - Occasion / Prompt: ${prompt.trim() || moodMeta.label}
 - Chosen Enclothed Cognition State: ${moodMeta.label} (${moodMeta.cognitiveCue})
+- Color Season / Undertone: ${colorSeason}
 - Local Time: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
 ${weather ? `- Live Weather (${weather.city}): ${weather.summary}` : ''}
 ${
@@ -166,15 +167,25 @@ Produce 2 distinct outfits when the wardrobe allows.`;
           accessoryIds: filterIds(rawSlots.accessoryIds).slice(0, 2),
         };
 
-        // Guarantee anchor item inclusion if Gemini omitted it
+        // Guarantee anchor item inclusion without leaving conflicting dress/top+bottom slots
         if (anchorItem) {
-          if (anchorItem.category === 'tops') slots.topId = anchorItem.id;
-          else if (anchorItem.category === 'bottoms') slots.bottomId = anchorItem.id;
-          else if (anchorItem.category === 'dresses') slots.dressId = anchorItem.id;
-          else if (anchorItem.category === 'outerwear') slots.outerwearId = anchorItem.id;
-          else if (anchorItem.category === 'shoes') slots.shoesId = anchorItem.id;
-          else if (anchorItem.category === 'bags') slots.bagId = anchorItem.id;
-          else if (
+          if (anchorItem.category === 'tops') {
+            slots.topId = anchorItem.id;
+            slots.dressId = undefined;
+          } else if (anchorItem.category === 'bottoms') {
+            slots.bottomId = anchorItem.id;
+            slots.dressId = undefined;
+          } else if (anchorItem.category === 'dresses') {
+            slots.dressId = anchorItem.id;
+            slots.topId = undefined;
+            slots.bottomId = undefined;
+          } else if (anchorItem.category === 'outerwear') {
+            slots.outerwearId = anchorItem.id;
+          } else if (anchorItem.category === 'shoes') {
+            slots.shoesId = anchorItem.id;
+          } else if (anchorItem.category === 'bags') {
+            slots.bagId = anchorItem.id;
+          } else if (
             anchorItem.category === 'jewelry' &&
             !slots.jewelryIds.includes(anchorItem.id)
           ) {

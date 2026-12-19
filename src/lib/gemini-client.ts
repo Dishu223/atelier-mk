@@ -37,6 +37,7 @@ export async function generateGeminiJson(params: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
         }
       );
 
