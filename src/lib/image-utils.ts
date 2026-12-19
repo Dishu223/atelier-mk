@@ -105,10 +105,113 @@ export async function downscaleDataUrl(dataUrl: string, maxDim = 800): Promise<s
   return canvas.toDataURL('image/png');
 }
 
+/**
+ * Auto-trims empty transparent margins from a background-removed cutout,
+ * centers the garment on a uniform square studio canvas with balanced padding,
+ * and returns both the formatted PNG cutout and a crisp thumbnail + dominant hex.
+ */
+export async function trimAndCenterCutout(
+  cutoutDataUrl: string,
+  targetSize = 960,
+  paddingRatio = 0.08
+): Promise<{ cutoutDataUrl: string; thumbDataUrl: string; dominantHex: string }> {
+  const img = await loadImage(cutoutDataUrl);
+  const srcW = img.width;
+  const srcH = img.height;
+
+  const scanCanvas = document.createElement('canvas');
+  scanCanvas.width = srcW;
+  scanCanvas.height = srcH;
+  const sCtx = scanCanvas.getContext('2d');
+  if (!sCtx) {
+    return {
+      cutoutDataUrl,
+      thumbDataUrl: await downscaleDataUrl(cutoutDataUrl, 360),
+      dominantHex: '#CBB8AC',
+    };
+  }
+  sCtx.drawImage(img, 0, 0);
+  const pixels = sCtx.getImageData(0, 0, srcW, srcH).data;
+
+  let minX = srcW;
+  let minY = srcH;
+  let maxX = -1;
+  let maxY = -1;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let colorCount = 0;
+
+  for (let y = 0; y < srcH; y++) {
+    for (let x = 0; x < srcW; x++) {
+      const idx = (y * srcW + x) * 4;
+      const alpha = pixels[idx + 3];
+      if (alpha > 24) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if ((x + y) % 8 === 0) {
+          r += pixels[idx];
+          g += pixels[idx + 1];
+          b += pixels[idx + 2];
+          colorCount++;
+        }
+      }
+    }
+  }
+
+  const hasBounds = maxX > minX && maxY > minY;
+  const cropX = hasBounds ? minX : 0;
+  const cropY = hasBounds ? minY : 0;
+  const cropW = hasBounds ? maxX - minX + 1 : srcW;
+  const cropH = hasBounds ? maxY - minY + 1 : srcH;
+
+  const innerMax = targetSize * (1 - paddingRatio * 2);
+  const scale = Math.min(innerMax / cropW, innerMax / cropH);
+  const drawW = Math.max(1, Math.round(cropW * scale));
+  const drawH = Math.max(1, Math.round(cropH * scale));
+  const drawX = Math.round((targetSize - drawW) / 2);
+  const drawY = Math.round((targetSize - drawH) / 2);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = targetSize;
+  outCanvas.height = targetSize;
+  const oCtx = outCanvas.getContext('2d');
+  if (!oCtx) {
+    return {
+      cutoutDataUrl,
+      thumbDataUrl: await downscaleDataUrl(cutoutDataUrl, 360),
+      dominantHex: '#CBB8AC',
+    };
+  }
+  oCtx.drawImage(scanCanvas, cropX, cropY, cropW, cropH, drawX, drawY, drawW, drawH);
+
+  const thumbSize = 360;
+  const tCanvas = document.createElement('canvas');
+  tCanvas.width = thumbSize;
+  tCanvas.height = thumbSize;
+  const tCtx = tCanvas.getContext('2d');
+  tCtx?.drawImage(outCanvas, 0, 0, thumbSize, thumbSize);
+
+  const toHex = (n: number) =>
+    Math.round(n / Math.max(1, colorCount))
+      .toString(16)
+      .padStart(2, '0');
+  const dominantHex =
+    colorCount > 0 ? `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase() : '#CBB8AC';
+
+  return {
+    cutoutDataUrl: outCanvas.toDataURL('image/png'),
+    thumbDataUrl: tCanvas.toDataURL('image/png'),
+    dominantHex,
+  };
+}
+
 export async function removeBackgroundSafely(
   dataUrl: string,
   onStatus?: (msg: string) => void
-): Promise<{ cutoutDataUrl: string; thumbDataUrl: string }> {
+): Promise<{ cutoutDataUrl: string; thumbDataUrl: string; dominantHex: string }> {
   onStatus?.('Preparing Safari-safe cutout canvas...');
   const safeInput = await downscaleDataUrl(dataUrl, 768);
 
@@ -117,30 +220,18 @@ export async function removeBackgroundSafely(
 
   const blob = await removeBackground(safeInput, {
     model: 'isnet_quint8',
-    output: { format: 'image/png', quality: 0.9 },
+    output: { format: 'image/png', quality: 0.92 },
   });
 
-  const cutoutDataUrl = await new Promise<string>((resolve, reject) => {
+  const rawCutoutUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   });
 
-  const img = await loadImage(cutoutDataUrl);
-  const thumbScale = Math.min(1, 360 / Math.max(img.width, img.height));
-  const tw = Math.max(1, Math.round(img.width * thumbScale));
-  const th = Math.max(1, Math.round(img.height * thumbScale));
-  const tCanvas = document.createElement('canvas');
-  tCanvas.width = tw;
-  tCanvas.height = th;
-  const tCtx = tCanvas.getContext('2d');
-  tCtx?.drawImage(img, 0, 0, tw, th);
-
-  return {
-    cutoutDataUrl,
-    thumbDataUrl: tCanvas.toDataURL('image/png'),
-  };
+  onStatus?.('Auto-cropping & centering studio frame...');
+  return trimAndCenterCutout(rawCutoutUrl, 960, 0.08);
 }
 
 export async function renderEditorialLookbookPng(

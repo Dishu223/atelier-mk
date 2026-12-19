@@ -45,6 +45,8 @@ Return ONLY valid JSON with these exact keys:
   "formality": "one of: lounge | casual | smart-casual | tailored | evening",
   "seasons": ["subset of: spring, summer, autumn, winter, all-season"],
   "warmth": 1 to 5 integer (1=breezy summer, 3=midweight, 5=heavy winter coat),
+  "bagCapacity": "ONLY if category is bags: mini | everyday | laptop, otherwise null",
+  "walkable": "ONLY if category is shoes: true if all-day campus walkable (flats/sneakers/loafers/low boots), false if heels/delicate, otherwise null",
   "fitNotes": "one short styling/proportion note (max 14 words)"
 }`;
 

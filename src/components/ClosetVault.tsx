@@ -96,9 +96,15 @@ export function ClosetVault({
   const [draftWalkable, setDraftWalkable] = useState<boolean>(true);
   const [cutoutBusy, setCutoutBusy] = useState<string | null>(null);
   const [tagBusy, setTagBusy] = useState(false);
+  const [autoMagic, setAutoMagic] = useState(true);
+  const [scanStage, setScanStage] = useState<{
+    vision: 'idle' | 'running' | 'done' | 'fallback';
+    cutout: 'idle' | 'running' | 'done' | 'skipped';
+  }>({ vision: 'idle', cutout: 'idle' });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const hasSamples = useMemo(() => items.some((i) => i.isSample), [items]);
 
@@ -135,6 +141,7 @@ export function ClosetVault({
     setDraftPrice('');
     setDraftBagCapacity('');
     setDraftWalkable(true);
+    setScanStage({ vision: 'idle', cutout: 'idle' });
     setStatusMessage(null);
     setShowAddModal(true);
   }
@@ -157,80 +164,159 @@ export function ClosetVault({
     setDraftPrice(item.price !== undefined ? String(item.price) : '');
     setDraftBagCapacity(item.bagCapacity ?? '');
     setDraftWalkable(item.walkable ?? true);
+    setScanStage({ vision: 'idle', cutout: 'idle' });
     setStatusMessage(null);
     setShowAddModal(true);
   }
 
-  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      setStatusMessage('Optimizing photo for iPhone memory...');
-      const processed = await processUploadedImage(file, 1024);
-      setDraftImage(processed.fullDataUrl);
-      setDraftThumb(processed.thumbDataUrl);
-      setDraftHex(processed.dominantHex);
-      setStatusMessage('Photo ready. Tap Auto-Tag or Remove Background below.');
-    } catch {
-      setStatusMessage('Could not read this image format. Try JPEG or PNG.');
+  function applyVisionTags(t: Record<string, unknown>) {
+    if (t.name) setDraftName(String(t.name));
+    if (t.category) setDraftCategory(t.category as ClothingCategory);
+    if (t.subCategory) setDraftSubCategory(String(t.subCategory));
+    if (Array.isArray(t.colors) && t.colors.length) setDraftColors(t.colors.join(', '));
+    if (t.primaryHex) setDraftHex(String(t.primaryHex));
+    if (t.fabric) setDraftFabric(String(t.fabric));
+    if (t.metalTone) setDraftMetal(t.metalTone as MetalTone);
+    if (t.formality) setDraftFormality(t.formality as FormalityLevel);
+    if (t.warmth) setDraftWarmth(Math.min(5, Math.max(1, Number(t.warmth))) as 1 | 2 | 3 | 4 | 5);
+    if (t.fitNotes) setDraftFitNotes(String(t.fitNotes));
+    if (
+      t.bagCapacity === 'mini' ||
+      t.bagCapacity === 'everyday' ||
+      t.bagCapacity === 'laptop'
+    ) {
+      setDraftBagCapacity(t.bagCapacity);
     }
-    e.target.value = '';
+    if (typeof t.walkable === 'boolean') setDraftWalkable(t.walkable);
   }
 
-  async function handleRemoveBackground() {
-    if (!draftImage) return;
-    try {
-      setCutoutBusy('Preparing...');
-      const res = await removeBackgroundSafely(draftImage, (msg) => setCutoutBusy(msg));
-      setDraftImage(res.cutoutDataUrl);
-      setDraftThumb(res.thumbDataUrl);
-      setStatusMessage('Clean transparent cutout ready.');
-    } catch {
-      setStatusMessage(
-        'In-browser cutout paused on this device. Tip: In iPhone Photos, long-press the item -> Copy -> upload PNG!'
-      );
-    } finally {
-      setCutoutBusy(null);
-    }
-  }
-
-  async function handleAutoTag() {
-    if (!draftImage) return;
+  async function runAutoTagForImage(imageForScan: string): Promise<'done' | 'fallback'> {
     try {
       setTagBusy(true);
-      setStatusMessage(`${profile.stylistName} is inspecting texture & silhouette...`);
+      const scanInput = await downscaleDataUrl(imageForScan, 768);
       const res = await fetch('/api/tag-item', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          imageDataUrl: draftThumb || draftImage,
+          imageDataUrl: scanInput,
           apiKeyOverride: profile.geminiApiKeyOverride,
         }),
       });
       const data = await res.json();
       if (data.fallback || !data.tags) {
-        setStatusMessage(
-          data.reason || 'Gemini key not set yet—pick category and name manually below.'
-        );
-        return;
+        return 'fallback';
       }
-      const t = data.tags;
-      if (t.name) setDraftName(String(t.name));
-      if (t.category) setDraftCategory(t.category);
-      if (t.subCategory) setDraftSubCategory(String(t.subCategory));
-      if (Array.isArray(t.colors) && t.colors.length) setDraftColors(t.colors.join(', '));
-      if (t.primaryHex) setDraftHex(String(t.primaryHex));
-      if (t.fabric) setDraftFabric(String(t.fabric));
-      if (t.metalTone) setDraftMetal(t.metalTone);
-      if (t.formality) setDraftFormality(t.formality);
-      if (t.warmth) setDraftWarmth(Math.min(5, Math.max(1, Number(t.warmth))) as 1 | 2 | 3 | 4 | 5);
-      if (t.fitNotes) setDraftFitNotes(String(t.fitNotes));
-      setStatusMessage(`${profile.stylistName} tagged this piece automatically.`);
+      applyVisionTags(data.tags as Record<string, unknown>);
+      return 'done';
     } catch {
-      setStatusMessage('Auto-tag unavailable offline; fill in quick details below.');
+      return 'fallback';
     } finally {
       setTagBusy(false);
     }
+  }
+
+  async function runCutoutForImage(sourceUrl: string): Promise<'done' | 'skipped'> {
+    try {
+      setCutoutBusy('Removing background...');
+      const res = await removeBackgroundSafely(sourceUrl, (msg) => setCutoutBusy(msg));
+      setDraftImage(res.cutoutDataUrl);
+      setDraftThumb(res.thumbDataUrl);
+      if (res.dominantHex && res.dominantHex !== '#CBB8AC') {
+        setDraftHex((prev) => (prev === '#C9A89C' ? res.dominantHex : prev));
+      }
+      return 'done';
+    } catch {
+      return 'skipped';
+    } finally {
+      setCutoutBusy(null);
+    }
+  }
+
+  async function handleFileSelect(
+    e: React.ChangeEvent<HTMLInputElement>,
+    openModalFirst = false
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    if (openModalFirst) {
+      setEditingItem(null);
+      setDraftName('');
+      setDraftColors('Warm Cream');
+      setDraftFitNotes('');
+      setDraftInLaundry(false);
+      setDraftPrice('');
+      setDraftBagCapacity('');
+      setDraftWalkable(true);
+      setShowAddModal(true);
+    }
+
+    try {
+      setStatusMessage('Optimizing & scanning garment...');
+      const processed = await processUploadedImage(file, 1024);
+      setDraftImage(processed.fullDataUrl);
+      setDraftThumb(processed.thumbDataUrl);
+      setDraftHex(processed.dominantHex);
+
+      if (!autoMagic) {
+        setScanStage({ vision: 'idle', cutout: 'idle' });
+        setStatusMessage('Photo ready. Tap Auto-Tag or Remove Background below.');
+        return;
+      }
+
+      setScanStage({ vision: 'running', cutout: 'running' });
+      setStatusMessage('Scanning details & removing background in parallel...');
+
+      const visionPromise = runAutoTagForImage(processed.fullDataUrl).then((res) => {
+        setScanStage((prev) => ({ ...prev, vision: res }));
+        return res;
+      });
+      const cutoutPromise = runCutoutForImage(processed.fullDataUrl).then((res) => {
+        setScanStage((prev) => ({ ...prev, cutout: res }));
+        return res;
+      });
+
+      const [visionResult, cutoutResult] = await Promise.all([visionPromise, cutoutPromise]);
+
+      if (visionResult === 'done' && cutoutResult === 'done') {
+        setStatusMessage('All set — scanned, background removed, centered & formatted. Ready to save!');
+      } else if (visionResult === 'done') {
+        setStatusMessage('Details scanned automatically! Cutout paused on this device (you can retry or save as-is).');
+      } else if (cutoutResult === 'done') {
+        setStatusMessage('Clean studio cutout ready! Add a name and save (auto-tag offline/no key).');
+      } else {
+        setStatusMessage('Photo ready. Fill in quick details below or retry Auto-Tag.');
+      }
+    } catch {
+      setScanStage({ vision: 'idle', cutout: 'idle' });
+      setStatusMessage('Could not read this image format. Try JPEG or PNG.');
+    }
+  }
+
+  async function handleRemoveBackground() {
+    if (!draftImage) return;
+    setScanStage((prev) => ({ ...prev, cutout: 'running' }));
+    const result = await runCutoutForImage(draftImage);
+    setScanStage((prev) => ({ ...prev, cutout: result }));
+    setStatusMessage(
+      result === 'done'
+        ? 'Clean centered studio cutout ready.'
+        : 'In-browser cutout paused on this device. Tip: In iPhone Photos, long-press the item -> Copy -> upload PNG!'
+    );
+  }
+
+  async function handleAutoTag() {
+    if (!draftImage) return;
+    setScanStage((prev) => ({ ...prev, vision: 'running' }));
+    setStatusMessage(`${profile.stylistName} is inspecting texture & silhouette...`);
+    const result = await runAutoTagForImage(draftImage);
+    setScanStage((prev) => ({ ...prev, vision: result }));
+    setStatusMessage(
+      result === 'done'
+        ? `${profile.stylistName} tagged this piece automatically.`
+        : 'Auto-tag unavailable offline or no key set; fill in quick details below.'
+    );
   }
 
   function handleSaveForm(e: React.FormEvent) {
@@ -290,6 +376,24 @@ export function ClosetVault({
         </div>
 
         <div className="flex items-center gap-2">
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(e) => handleFileSelect(e, true)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => cameraInputRef.current?.click()}
+            title="Snap garment photo — auto-scan, remove BG & format"
+            className="min-h-[46px] px-3.5 rounded-2xl border border-[var(--at-accent)]/50 bg-[var(--at-accent-soft)]/70 hover:border-[var(--at-accent)] text-[var(--at-ink)] text-[12px] font-medium flex items-center gap-1.5 transition-colors"
+          >
+            <Camera className="w-4 h-4 text-[var(--at-accent)]" strokeWidth={1.6} />
+            <span className="hidden sm:inline">Snap &amp; Scan</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setShowBatchModal(true)}
@@ -581,25 +685,54 @@ export function ClosetVault({
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
-                onChange={handleFileSelect}
+                onChange={(e) => handleFileSelect(e, false)}
                 className="hidden"
               />
 
               {!draftImage ? (
                 <div className="space-y-2.5">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="w-full h-40 rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-bg)]/80 flex flex-col items-center justify-center gap-2 text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)] transition-colors"
-                  >
-                    <Camera className="w-7 h-7 text-[var(--at-accent)]" strokeWidth={1.4} />
-                    <span className="text-[13px] font-medium text-[var(--at-ink)]">
-                      Take Photo or Choose from iPhone Photos
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="h-36 rounded-2xl border border-dashed border-[var(--at-accent)]/60 bg-[var(--at-accent-soft)]/35 flex flex-col items-center justify-center gap-1.5 text-[var(--at-ink)] hover:border-[var(--at-accent)] transition-colors px-3 text-center"
+                    >
+                      <Camera className="w-6 h-6 text-[var(--at-accent)]" strokeWidth={1.5} />
+                      <span className="text-[13px] font-medium leading-tight">
+                        Snap Photo
+                      </span>
+                      <span className="text-[10px] text-[var(--at-ink-muted)] leading-tight">
+                        Rear camera · auto-scan &amp; cutout
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-36 rounded-2xl border border-dashed border-[var(--at-border-strong)] bg-[var(--at-bg)]/80 flex flex-col items-center justify-center gap-1.5 text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)] transition-colors px-3 text-center"
+                    >
+                      <Images className="w-6 h-6 text-[var(--at-accent)]" strokeWidth={1.5} />
+                      <span className="text-[13px] font-medium text-[var(--at-ink)] leading-tight">
+                        Choose Photo
+                      </span>
+                      <span className="text-[10px] text-[var(--at-ink-muted)] leading-tight">
+                        Library or iOS cutout PNG
+                      </span>
+                    </button>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 rounded-xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/50 px-3 py-2 text-[11px] text-[var(--at-ink-secondary)] cursor-pointer">
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                      <span>Auto-scan details, remove background &amp; center frame</span>
                     </span>
-                    <span className="text-[11px] text-[var(--at-ink-muted)]">
-                      Supports camera shots or iOS Copy-Subject PNG cutouts
-                    </span>
-                  </button>
+                    <input
+                      type="checkbox"
+                      checked={autoMagic}
+                      onChange={(e) => setAutoMagic(e.target.checked)}
+                      className="accent-[var(--at-accent)] h-4 w-4"
+                    />
+                  </label>
 
                   <div className="flex items-center gap-2">
                     <div className="flex-1 relative">
@@ -684,6 +817,51 @@ export function ClosetVault({
                     </button>
                   </div>
 
+                  {(scanStage.vision !== 'idle' || scanStage.cutout !== 'idle') && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div
+                        className={`rounded-xl border px-3 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                          scanStage.vision === 'done'
+                            ? 'border-[var(--at-accent)]/50 bg-[var(--at-accent-soft)]/50 text-[var(--at-ink)]'
+                            : 'border-[var(--at-border)] bg-[var(--at-bg)] text-[var(--at-ink-muted)]'
+                        }`}
+                      >
+                        {scanStage.vision === 'running' ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[var(--at-accent)]" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-[var(--at-accent)]" />
+                        )}
+                        <span>
+                          {scanStage.vision === 'running'
+                            ? 'Scanning details...'
+                            : scanStage.vision === 'done'
+                              ? 'Details scanned'
+                              : 'Manual details'}
+                        </span>
+                      </div>
+                      <div
+                        className={`rounded-xl border px-3 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                          scanStage.cutout === 'done'
+                            ? 'border-[var(--at-accent)]/50 bg-[var(--at-accent-soft)]/50 text-[var(--at-ink)]'
+                            : 'border-[var(--at-border)] bg-[var(--at-bg)] text-[var(--at-ink-muted)]'
+                        }`}
+                      >
+                        {scanStage.cutout === 'running' ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-[var(--at-accent)]" />
+                        ) : (
+                          <Scissors className="w-3 h-3 text-[var(--at-accent)]" />
+                        )}
+                        <span>
+                          {scanStage.cutout === 'running'
+                            ? 'Removing BG & framing...'
+                            : scanStage.cutout === 'done'
+                              ? 'BG removed & centered'
+                              : 'Original photo kept'}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -696,7 +874,7 @@ export function ClosetVault({
                       ) : (
                         <Scissors className="w-3.5 h-3.5 text-[var(--at-accent)]" />
                       )}
-                      <span>{cutoutBusy ? 'Cutting...' : 'Remove Background'}</span>
+                      <span>{cutoutBusy ? 'Formatting...' : 'Re-Cutout & Center'}</span>
                     </button>
 
                     <button
@@ -710,7 +888,7 @@ export function ClosetVault({
                       ) : (
                         <Sparkles className="w-3.5 h-3.5 text-[var(--at-accent)]" />
                       )}
-                      <span>{tagBusy ? 'Reading...' : `Auto-Tag (${profile.stylistName})`}</span>
+                      <span>{tagBusy ? 'Reading...' : `Re-Scan (${profile.stylistName})`}</span>
                     </button>
                   </div>
                 </div>
