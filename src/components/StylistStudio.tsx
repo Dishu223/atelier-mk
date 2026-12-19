@@ -7,7 +7,6 @@ import {
   CloudRain,
   Columns2,
   History,
-  Loader2,
   Pin,
   Sparkles,
   SunMedium,
@@ -16,7 +15,9 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { useBackgroundJobs } from '@/components/BackgroundJobsProvider';
 import { CompareLooksModal } from '@/components/CompareLooksModal';
+import { DotsWaveLoader } from '@/components/DotsWaveLoader';
 import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
 import {
   generateLocalStyledOutfits,
@@ -89,6 +90,7 @@ export function StylistStudio({
   const [showCompare, setShowCompare] = useState(false);
   const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
   const quickReadyIdxRef = useRef(0);
+  const { startJob, finishJob } = useBackgroundJobs();
 
   useEffect(() => {
     if (timerSeconds === null || timerSeconds <= 0) return;
@@ -168,6 +170,11 @@ export function StylistStudio({
 
     try {
       setLoading(true);
+      startJob({
+        id: 'stylist_compose',
+        label: `${profile.stylistName} is styling your day`,
+        sublabel: 'Feel free to browse your closet while pulling looks',
+      });
       const res = await fetch('/api/stylist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -201,6 +208,10 @@ export function StylistStudio({
               ? `${profile.stylistName} · ${data.source}`
               : `${profile.stylistName} · Atelier Local Engine`
           );
+          finishJob('stylist_compose', {
+            label: `${data.outfits.length} looks ready`,
+            sublabel: `Styled by ${profile.stylistName}`,
+          });
           return;
         }
       }
@@ -222,6 +233,10 @@ export function StylistStudio({
       });
       onSetGeneratedOutfits(local);
       setEngineBadge(`${profile.stylistName} · Atelier Offline Engine`);
+      finishJob('stylist_compose', {
+        label: `${local.length} looks ready`,
+        sublabel: 'Atelier Offline Engine',
+      });
     } catch {
       const local = generateLocalStyledOutfits({
         items,
@@ -463,7 +478,7 @@ export function StylistStudio({
           >
             {loading ? (
               <>
-                <Loader2 className="w-4 h-4 animate-spin" />
+                <DotsWaveLoader variant="compact" />
                 <span>{profile.stylistName} is pulling pieces...</span>
               </>
             ) : (

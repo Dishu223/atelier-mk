@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { BookOpen, Cloud, Shirt, Shuffle, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { AtelierBrandMark } from '@/components/AtelierBrandMark';
+import { BackgroundJobsProvider } from '@/components/BackgroundJobsProvider';
 import { ClosetVault } from '@/components/ClosetVault';
 import { CuratorSettingsSheet } from '@/components/CuratorSettingsSheet';
 import { LookbookJournal } from '@/components/LookbookJournal';
@@ -312,6 +313,7 @@ export function AtelierShell() {
   }
 
   return (
+    <BackgroundJobsProvider>
     <div className="min-h-screen bg-[var(--at-bg)] atelier-grain pb-32 overflow-x-hidden">
       {!profile.hasSeenWelcome && (
         <WelcomeSplash
@@ -481,5 +483,6 @@ export function AtelierShell() {
         )}
       </AnimatePresence>
     </div>
+    </BackgroundJobsProvider>
   );
 }

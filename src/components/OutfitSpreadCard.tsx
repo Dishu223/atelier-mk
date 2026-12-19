@@ -18,6 +18,8 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import { useBackgroundJobs } from '@/components/BackgroundJobsProvider';
+import { DotsWaveLoader } from '@/components/DotsWaveLoader';
 import { LookCanvasModal } from '@/components/LookCanvasModal';
 import { getPsychMoodMeta } from '@/lib/fashion-brain';
 import { downscaleDataUrl, renderEditorialLookbookPng } from '@/lib/image-utils';
@@ -64,6 +66,7 @@ export function OutfitSpreadCard({
   const [exporting, setExporting] = useState(false);
   const [wornFeedback, setWornFeedback] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
+  const { startJob, updateJob, finishJob, failJob } = useBackgroundJobs();
 
   const moodMeta = getPsychMoodMeta(outfit.psychMood);
 
@@ -264,14 +267,24 @@ export function OutfitSpreadCard({
       return;
     }
 
+    const jobId = `tryon_${outfit.id}`;
     try {
       setTryOnLoading(true);
       setTryOnError(null);
+      startJob({
+        id: jobId,
+        label: `Developing "${outfit.title}"`,
+        sublabel: 'Keep browsing — we will let you know when ready',
+        actionLabel: 'View',
+        onAction: () => setShowTryOnModal(true),
+      });
       let currentPersonPng = await downscaleDataUrl(activePersonPhoto, 700);
 
       // Single-shot multi-item generation with Nano Banana (clothes + shoes + bag + jewelry)
       if (tryOnSpace === 'gemini-nano-banana') {
-        setTryOnStatus(`Composing ${tickedSlots.length} ticked pieces with Nano Banana...`);
+        const msg = `Composing ${tickedSlots.length} ticked pieces with Nano Banana...`;
+        setTryOnStatus(msg);
+        updateJob(jobId, { sublabel: msg });
         const garmentsPayload = await Promise.all(
           tickedSlots.map(async ({ label, item }) => ({
             label,
@@ -333,20 +346,28 @@ export function OutfitSpreadCard({
             isSaved: true,
             tryOnImageUrl: stepResult,
           });
+          finishJob(jobId, {
+            label: `Preview ready · ${outfit.title}`,
+            sublabel: 'Saved to your Lookbook',
+            actionLabel: 'Open',
+            onAction: () => setShowTryOnModal(true),
+          });
         } catch (stepErr) {
           if (idx > 0) {
-            setTryOnError(
-              `Saved progress so far! Could not layer ${piece.name} (${
-                stepErr instanceof Error ? stepErr.message : 'queue busy'
-              }).`
-            );
+            const msg = `Saved progress so far! Could not layer ${piece.name} (${
+              stepErr instanceof Error ? stepErr.message : 'queue busy'
+            }).`;
+            setTryOnError(msg);
+            failJob(jobId, msg);
             return;
           }
           throw stepErr;
         }
       }
     } catch (err) {
-      setTryOnError(err instanceof Error ? err.message : 'Virtual Try-On busy right now.');
+      const msg = err instanceof Error ? err.message : 'Virtual Try-On busy right now.';
+      setTryOnError(msg);
+      failJob(jobId, msg);
     } finally {
       setTryOnLoading(false);
       setTryOnStatus(null);
@@ -862,7 +883,17 @@ export function OutfitSpreadCard({
                     </div>
                   </div>
 
-                  {outfit.tryOnImageUrl && (
+                  {tryOnLoading && (
+                    <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-bg)]/90 overflow-hidden">
+                      <DotsWaveLoader
+                        variant="stage"
+                        label={tryOnStatus || 'Developing your virtual try-on...'}
+                        sublabel="Free GPU queue takes ~20–40s. You can safely close this popup and keep browsing!"
+                      />
+                    </div>
+                  )}
+
+                  {outfit.tryOnImageUrl && !tryOnLoading && (
                     <div className="rounded-2xl border border-[var(--at-border-strong)] bg-[var(--at-bg)] p-3 text-center space-y-2.5">
                       <div className="flex items-center justify-between px-1">
                         <p className="font-archive text-[10px] uppercase tracking-[0.16em] text-[var(--at-accent)]">
@@ -966,8 +997,8 @@ export function OutfitSpreadCard({
                     >
                       {tryOnLoading ? (
                         <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>{tryOnStatus || 'Developing Preview (~20-40s on free GPU)...'}</span>
+                          <DotsWaveLoader variant="compact" />
+                          <span>{tryOnStatus || 'Developing Preview...'}</span>
                         </>
                       ) : (
                         <>
@@ -978,6 +1009,16 @@ export function OutfitSpreadCard({
                         </>
                       )}
                     </button>
+
+                    {tryOnLoading && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTryOnModal(false)}
+                        className="min-h-[48px] px-4 rounded-2xl border border-[var(--at-accent)]/50 bg-[var(--at-accent-soft)]/70 text-[12px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1.5"
+                      >
+                        <span>Browse in Background</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

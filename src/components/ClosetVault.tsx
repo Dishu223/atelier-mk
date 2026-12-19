@@ -19,6 +19,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { useBackgroundJobs } from '@/components/BackgroundJobsProvider';
 import { BatchImportModal } from '@/components/BatchImportModal';
 import { CATEGORY_LABELS, sortItemsByColorSpectrum } from '@/lib/fashion-brain';
 import {
@@ -105,6 +106,7 @@ export function ClosetVault({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const { startJob, finishJob, failJob } = useBackgroundJobs();
 
   const hasSamples = useMemo(() => items.some((i) => i.isSample), [items]);
 
@@ -267,6 +269,14 @@ export function ClosetVault({
 
       setScanStage({ vision: 'running', cutout: 'running' });
       setStatusMessage('Scanning details & removing background in parallel...');
+      const scanJobId = 'closet_snap_scan';
+      startJob({
+        id: scanJobId,
+        label: 'Scanning & cutting out garment',
+        sublabel: 'You can keep browsing — details auto-fill in background',
+        actionLabel: 'Open',
+        onAction: () => setShowAddModal(true),
+      });
 
       const visionPromise = runAutoTagForImage(processed.fullDataUrl).then((res) => {
         setScanStage((prev) => ({ ...prev, vision: res }));
@@ -281,12 +291,31 @@ export function ClosetVault({
 
       if (visionResult === 'done' && cutoutResult === 'done') {
         setStatusMessage('All set — scanned, background removed, centered & formatted. Ready to save!');
+        finishJob(scanJobId, {
+          label: 'Garment ready to save',
+          sublabel: 'Scanned, BG removed & studio centered',
+          actionLabel: 'Review',
+          onAction: () => setShowAddModal(true),
+        });
       } else if (visionResult === 'done') {
         setStatusMessage('Details scanned automatically! Cutout paused on this device (you can retry or save as-is).');
+        finishJob(scanJobId, {
+          label: 'Garment details scanned',
+          sublabel: 'Tap to review & save',
+          actionLabel: 'Review',
+          onAction: () => setShowAddModal(true),
+        });
       } else if (cutoutResult === 'done') {
         setStatusMessage('Clean studio cutout ready! Add a name and save (auto-tag offline/no key).');
+        finishJob(scanJobId, {
+          label: 'Clean cutout ready',
+          sublabel: 'Add a title to save',
+          actionLabel: 'Review',
+          onAction: () => setShowAddModal(true),
+        });
       } else {
         setStatusMessage('Photo ready. Fill in quick details below or retry Auto-Tag.');
+        failJob(scanJobId, 'Manual details needed');
       }
     } catch {
       setScanStage({ vision: 'idle', cutout: 'idle' });
