@@ -23,6 +23,7 @@ import {
   saveProfile,
   saveRecentOutfits,
   upsertItem,
+  upsertItemsBatch,
   upsertJournalEntry,
   upsertOutfit,
 } from '@/lib/storage';
@@ -165,9 +166,7 @@ export function AtelierShell() {
   async function handleSaveItemsBatch(batch: WardrobeItem[]) {
     if (!batch.length) return;
     setItems((prev) => [...batch, ...prev]);
-    for (const item of batch) {
-      await upsertItem(item);
-    }
+    await upsertItemsBatch(batch);
     scheduleCloudPush(profile);
   }
 
@@ -254,15 +253,22 @@ export function AtelierShell() {
       ...outfit.items.accessoryIds,
     ].filter(Boolean) as string[];
 
+    const updatedItems: WardrobeItem[] = [];
     for (const id of slotIds) {
       const item = itemsById.get(id);
       if (item) {
-        await handleSaveItem({
+        updatedItems.push({
           ...item,
           wearCount: item.wearCount + 1,
           lastWornAt: today,
         });
       }
+    }
+    if (updatedItems.length > 0) {
+      const updatedById = new Map(updatedItems.map((i) => [i.id, i]));
+      setItems((prev) => prev.map((p) => updatedById.get(p.id) ?? p));
+      await upsertItemsBatch(updatedItems);
+      scheduleCloudPush(profile);
     }
   }
 

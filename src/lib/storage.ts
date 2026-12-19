@@ -107,6 +107,16 @@ export async function upsertItem(item: WardrobeItem): Promise<void> {
   await db.put('items', item);
 }
 
+export async function upsertItemsBatch(items: WardrobeItem[]): Promise<void> {
+  if (!items.length) return;
+  const db = await getDb();
+  const tx = db.transaction('items', 'readwrite');
+  for (const item of items) {
+    await tx.store.put(item);
+  }
+  await tx.done;
+}
+
 export async function deleteItem(id: string): Promise<void> {
   const db = await getDb();
   await db.delete('items', id);

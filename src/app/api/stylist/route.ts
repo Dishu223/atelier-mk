@@ -20,8 +20,9 @@ import type {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const items = (body?.items ?? []) as WardrobeItem[];
-    const prompt = String(body?.prompt ?? '');
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const items = (rawItems.slice(0, 250)) as WardrobeItem[];
+    const prompt = String(body?.prompt ?? '').slice(0, 500);
     const mood = (body?.mood ?? 'quiet-focus') as PsychMoodId;
     const displayName = String(body?.displayName ?? 'MK');
     const stylistName = String(body?.stylistName ?? 'Celeste');
@@ -95,6 +96,8 @@ export async function POST(req: NextRequest) {
       formality: i.formality,
       warmth: i.warmth,
       fitNotes: i.fitNotes,
+      ...(i.bagCapacity ? { bagCapacity: i.bagCapacity } : {}),
+      ...(typeof i.walkable === 'boolean' ? { walkable: i.walkable } : {}),
     }));
 
     const userPrompt = `
@@ -103,7 +106,7 @@ CURRENT REQUEST FROM ${displayName.toUpperCase()}:
 - Chosen Enclothed Cognition State: ${moodMeta.label} (${moodMeta.cognitiveCue})
 - Color Season / Undertone: ${colorSeason}
 - Local Time: ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
-${weather ? `- Live Weather (${weather.city}): ${weather.summary}` : ''}
+${weather ? `- Live Weather (${weather.city}): ${weather.summary}${weather.layerAlert ? ` | Layer alert: ${weather.layerAlert}` : ''}` : ''}
 ${
   anchorItem
     ? `- MANDATORY ANCHOR PIECE: You MUST include "${anchorItem.name}" (id: "${anchorItem.id}", category: ${anchorItem.category}) in BOTH outfits and build everything else around it.`

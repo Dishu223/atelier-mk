@@ -565,8 +565,10 @@ export function generateLocalStyledOutfits(params: {
       const shoe = pickBest(shoes, (s) => {
         let sc = scoreColorHarmony(anchorHex, s.primaryHex);
         if (moodMeta.preferredFormality.includes(s.formality)) sc += 2;
-        if (needsWalkable && /loafer|flat|sneaker|boot/.test(s.subCategory.toLowerCase())) {
-          sc += 2;
+        if (needsWalkable) {
+          if (s.walkable === true) sc += 3;
+          else if (s.walkable === false) sc -= 2;
+          else if (/loafer|flat|sneaker|boot/.test(s.subCategory.toLowerCase())) sc += 2;
         }
         if (weather?.isRainy && /boot|loafer|sneaker/.test(s.subCategory.toLowerCase())) {
           sc += 2;
@@ -584,8 +586,14 @@ export function generateLocalStyledOutfits(params: {
         activeMoodId === 'composed-authority';
       const bag = pickBest(bags, (b) => {
         let sc = scoreColorHarmony(anchorHex, b.primaryHex);
-        if (needsTote && /tote|shoulder|satchel/.test(b.subCategory.toLowerCase())) sc += 2.5;
-        if (!needsTote && /mini|clutch|crossbody/.test(b.subCategory.toLowerCase())) sc += 1.5;
+        if (needsTote) {
+          if (b.bagCapacity === 'laptop') sc += 3.5;
+          else if (b.bagCapacity === 'mini') sc -= 2;
+          else if (/tote|shoulder|satchel/.test(b.subCategory.toLowerCase())) sc += 2.5;
+        } else {
+          if (b.bagCapacity === 'mini' || b.bagCapacity === 'everyday') sc += 2;
+          else if (/mini|clutch|crossbody/.test(b.subCategory.toLowerCase())) sc += 1.5;
+        }
         return sc;
       });
       if (bag) slots.bagId = bag.id;
@@ -652,8 +660,9 @@ export function generateLocalStyledOutfits(params: {
       ? `${jewelItems.map((j) => j.name).join(' + ')} bring light near the face and echo ${shoeItem?.name ?? 'your footwear'}${bagItem ? ` alongside ${bagItem.name}` : ''}.`
       : `Keep accents subtle and intentional with ${bagItem?.name ?? 'your bag'} and ${shoeItem?.name ?? 'clean footwear'}.`;
 
-    const careReminder =
-      targetWarmth >= 3.5
+    const careReminder = weather?.layerAlert
+      ? `Weather note: ${weather.layerAlert}`
+      : targetWarmth >= 3.5
         ? 'Note: Pack an extra light scarf or keep your outer layer handy if campus lecture halls run cool.'
         : 'Note: Comfortable proportions for walking between classes without adjusting your hem or straps.';
 

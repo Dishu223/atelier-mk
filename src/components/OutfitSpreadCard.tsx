@@ -13,6 +13,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   UserRound,
   X,
@@ -367,6 +368,12 @@ export function OutfitSpreadCard({
               <span className="font-archive text-[10px] tracking-[0.18em] uppercase px-2.5 py-1 rounded-full bg-[var(--at-accent-soft)] text-[var(--at-accent)]">
                 {moodMeta.label}
               </span>
+              {outfit.isAnchor && (
+                <span className="font-archive text-[10px] tracking-[0.14em] uppercase px-2.5 py-1 rounded-full border border-[var(--at-accent)]/40 bg-[var(--at-surface-soft)] text-[var(--at-ink)] flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3 text-[var(--at-accent)]" strokeWidth={1.6} />
+                  <span>Anchor Look</span>
+                </span>
+              )}
               <span className="font-archive text-[10px] tracking-[0.14em] uppercase text-[var(--at-ink-muted)]">
                 {allDisplaySlots.length} Pieces
               </span>
@@ -376,22 +383,47 @@ export function OutfitSpreadCard({
             </h3>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onSaveToggle(outfit)}
-            aria-label={outfit.isSaved ? 'Remove from Lookbook' : 'Save to Lookbook'}
-            className={`min-h-[44px] min-w-[44px] rounded-full border flex items-center justify-center transition-colors duration-200 ${
-              outfit.isSaved
-                ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
-                : 'border-[var(--at-border)] text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)]'
-            }`}
-          >
-            <Bookmark
-              className="w-4 h-4"
-              strokeWidth={1.5}
-              fill={outfit.isSaved ? 'currentColor' : 'none'}
-            />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateOutfit({
+                  ...outfit,
+                  isSaved: outfit.isAnchor ? outfit.isSaved : true,
+                  isAnchor: !outfit.isAnchor,
+                })
+              }
+              title={
+                outfit.isAnchor
+                  ? 'Remove Anchor Look tag'
+                  : 'Bookmark as Exam / Presentation Anchor Look'
+              }
+              aria-label={outfit.isAnchor ? 'Remove Anchor Look' : 'Set as Anchor Look'}
+              className={`min-h-[44px] min-w-[44px] rounded-full border flex items-center justify-center transition-colors duration-200 ${
+                outfit.isAnchor
+                  ? 'bg-[var(--at-accent-soft)] border-[var(--at-accent)] text-[var(--at-accent)]'
+                  : 'border-[var(--at-border)] text-[var(--at-ink-muted)] hover:border-[var(--at-accent)] hover:text-[var(--at-ink)]'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" strokeWidth={1.5} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onSaveToggle(outfit)}
+              aria-label={outfit.isSaved ? 'Remove from Lookbook' : 'Save to Lookbook'}
+              className={`min-h-[44px] min-w-[44px] rounded-full border flex items-center justify-center transition-colors duration-200 ${
+                outfit.isSaved
+                  ? 'bg-[var(--at-accent)] border-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                  : 'border-[var(--at-border)] text-[var(--at-ink-secondary)] hover:border-[var(--at-accent)]'
+              }`}
+            >
+              <Bookmark
+                className="w-4 h-4"
+                strokeWidth={1.5}
+                fill={outfit.isSaved ? 'currentColor' : 'none'}
+              />
+            </button>
+          </div>
         </div>
 
         {/* Stylist Greeting */}

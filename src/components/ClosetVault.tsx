@@ -92,6 +92,8 @@ export function ClosetVault({
   const [draftFitNotes, setDraftFitNotes] = useState('');
   const [draftInLaundry, setDraftInLaundry] = useState(false);
   const [draftPrice, setDraftPrice] = useState('');
+  const [draftBagCapacity, setDraftBagCapacity] = useState<'mini' | 'everyday' | 'laptop' | ''>('');
+  const [draftWalkable, setDraftWalkable] = useState<boolean>(true);
   const [cutoutBusy, setCutoutBusy] = useState<string | null>(null);
   const [tagBusy, setTagBusy] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -131,6 +133,8 @@ export function ClosetVault({
     setDraftFitNotes('');
     setDraftInLaundry(false);
     setDraftPrice('');
+    setDraftBagCapacity('');
+    setDraftWalkable(true);
     setStatusMessage(null);
     setShowAddModal(true);
   }
@@ -151,6 +155,8 @@ export function ClosetVault({
     setDraftFitNotes(item.fitNotes);
     setDraftInLaundry(Boolean(item.inLaundry));
     setDraftPrice(item.price !== undefined ? String(item.price) : '');
+    setDraftBagCapacity(item.bagCapacity ?? '');
+    setDraftWalkable(item.walkable ?? true);
     setStatusMessage(null);
     setShowAddModal(true);
   }
@@ -258,6 +264,8 @@ export function ClosetVault({
         draftPrice.trim() && !Number.isNaN(Number(draftPrice))
           ? Math.max(0, Number(draftPrice))
           : undefined,
+      bagCapacity: draftCategory === 'bags' && draftBagCapacity ? draftBagCapacity : undefined,
+      walkable: draftCategory === 'shoes' ? draftWalkable : undefined,
       isSample: false,
       archiveCode:
         editingItem?.archiveCode ?? `MK-${String(nextNumber).padStart(3, '0')}`,
@@ -494,6 +502,8 @@ export function ClosetVault({
                 <img
                   src={item.thumbnailDataUrl || item.imageDataUrl}
                   alt={item.name}
+                  loading="lazy"
+                  decoding="async"
                   className={`max-h-28 w-auto object-contain transition-opacity ${
                     item.inLaundry ? 'opacity-45' : ''
                   }`}
@@ -868,6 +878,58 @@ export function ClosetVault({
                     <span>{draftInLaundry ? 'Currently In Laundry' : 'Clean & Ready'}</span>
                   </button>
                 </div>
+
+                {draftCategory === 'bags' && (
+                  <div className="sm:col-span-2">
+                    <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">
+                      Bag Capacity (Used for Campus / Lecture Days)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'mini', label: 'Mini' },
+                          { id: 'everyday', label: 'Everyday' },
+                          { id: 'laptop', label: 'Fits Laptop' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            setDraftBagCapacity((cur) => (cur === opt.id ? '' : opt.id))
+                          }
+                          className={`min-h-[42px] rounded-xl border text-[12px] font-medium transition-colors ${
+                            draftBagCapacity === opt.id
+                              ? 'bg-[var(--at-accent-soft)] border-[var(--at-accent)] text-[var(--at-ink)]'
+                              : 'border-[var(--at-border)] bg-[var(--at-bg)] text-[var(--at-ink-secondary)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {draftCategory === 'shoes' && (
+                  <div className="sm:col-span-2">
+                    <button
+                      type="button"
+                      onClick={() => setDraftWalkable((v) => !v)}
+                      className={`w-full min-h-[42px] rounded-xl border px-3 text-[12px] font-medium flex items-center justify-center gap-2 transition-colors ${
+                        draftWalkable
+                          ? 'bg-[var(--at-accent-soft)] border-[var(--at-accent)] text-[var(--at-ink)]'
+                          : 'border-[var(--at-border)] bg-[var(--at-bg)] text-[var(--at-ink-secondary)]'
+                      }`}
+                    >
+                      <span>
+                        {draftWalkable
+                          ? 'Campus Walkable (All-Day Comfort)'
+                          : 'Occasion / Short Walk Only'}
+                      </span>
+                    </button>
+                  </div>
+                )}
 
                 <div className="sm:col-span-2">
                   <label className="block font-archive text-[10px] uppercase tracking-[0.14em] text-[var(--at-ink-muted)] mb-1">

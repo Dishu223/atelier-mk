@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import {
+  Clock,
   CloudRain,
   Columns2,
   History,
@@ -11,7 +12,9 @@ import {
   Sparkles,
   SunMedium,
   Wand2,
+  Wind,
   X,
+  Zap,
 } from 'lucide-react';
 import { CompareLooksModal } from '@/components/CompareLooksModal';
 import { OutfitSpreadCard } from '@/components/OutfitSpreadCard';
@@ -84,6 +87,40 @@ export function StylistStudio({
   const [engineBadge, setEngineBadge] = useState<string | null>(null);
   const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
   const [showCompare, setShowCompare] = useState(false);
+  const [timerSeconds, setTimerSeconds] = useState<number | null>(null);
+  const quickReadyIdxRef = useRef(0);
+
+  useEffect(() => {
+    if (timerSeconds === null || timerSeconds <= 0) return;
+    const id = setTimeout(() => setTimerSeconds((s) => (s !== null ? s - 1 : null)), 1000);
+    return () => clearTimeout(id);
+  }, [timerSeconds]);
+
+  function handleQuickReady() {
+    if (items.length === 0) return;
+    const cleanFavs = items.filter((i) => !i.inLaundry && i.favorite);
+    const nextIdx = cleanFavs.length > 0 ? quickReadyIdxRef.current % cleanFavs.length : 0;
+    quickReadyIdxRef.current += 1;
+    const preferredAnchor =
+      anchorItem?.id ?? (cleanFavs.length > 0 ? cleanFavs[nextIdx].id : undefined);
+    const local = generateLocalStyledOutfits({
+      items,
+      prompt: 'Quick morning class — effortless, walkable, ready in 2 minutes',
+      mood: 'effortless-offduty',
+      displayName: profile.displayName,
+      stylistName: profile.stylistName,
+      preferredMetals: profile.preferredMetals,
+      colorSeason: profile.colorSeason,
+      stylistPersona: profile.stylistPersona,
+      repeatProtectionDays: profile.repeatProtectionDays ?? 0,
+      anchorItemId: preferredAnchor,
+      weather,
+      count: 2,
+    });
+    onSetGeneratedOutfits(local);
+    setEngineBadge(`${profile.stylistName} · Quick Ready (Instant Offline)`);
+    setTimerSeconds(60);
+  }
 
   const anchorItem = anchorItemId ? itemsById.get(anchorItemId) : undefined;
 
@@ -237,6 +274,13 @@ export function StylistStudio({
           Tell me where you are headed or how you want to feel, and I will compose looks from
           your actual closet—complete with jewelry, shoes, and bags.
         </p>
+
+        {weather?.layerAlert && (
+          <div className="mt-3 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 px-3.5 py-2 flex items-center gap-2 text-[12px] text-[var(--at-ink-secondary)]">
+            <Wind className="w-3.5 h-3.5 text-[var(--at-accent)] shrink-0" strokeWidth={1.6} />
+            <span>{weather.layerAlert}</span>
+          </div>
+        )}
 
         {profile.curatorNote?.trim() && (
           <div className="mt-4 rounded-2xl border border-[var(--at-border)] bg-[var(--at-accent-soft)]/50 px-4 py-3">
@@ -433,13 +477,24 @@ export function StylistStudio({
           <button
             type="button"
             disabled={loading || items.length === 0}
+            onClick={handleQuickReady}
+            title="Overslept? Instant 2-minute offline outfit"
+            className="min-h-[50px] px-3.5 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 hover:border-[var(--at-accent)] text-[var(--at-ink)] text-[13px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
+          >
+            <Zap className="w-4 h-4 text-[var(--at-accent)]" strokeWidth={1.6} />
+            <span className="hidden sm:inline">Quick Ready</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading || items.length === 0}
             onClick={() =>
               handleCompose(
                 OCCASION_SUGGESTIONS[Math.floor(Math.random() * OCCASION_SUGGESTIONS.length)]
               )
             }
             title="Surprise Me"
-            className="min-h-[50px] px-4 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 hover:border-[var(--at-accent)] text-[var(--at-ink)] text-[13px] font-medium flex items-center gap-1.5 transition-colors"
+            className="min-h-[50px] px-3.5 rounded-2xl border border-[var(--at-border)] bg-[var(--at-surface-soft)]/70 hover:border-[var(--at-accent)] text-[var(--at-ink)] text-[13px] font-medium flex items-center gap-1.5 transition-colors disabled:opacity-50"
           >
             <Sparkles className="w-4 h-4 text-[var(--at-gold)]" strokeWidth={1.5} />
             <span className="hidden sm:inline">Surprise</span>
@@ -461,16 +516,41 @@ export function StylistStudio({
                 </span>
               )}
             </div>
-            {generatedOutfits.length >= 2 && (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowCompare(true)}
-                className="min-h-[38px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center gap-1.5"
+                onClick={() =>
+                  setTimerSeconds((prev) => (prev === null || prev === 0 ? 60 : null))
+                }
+                title="Calm 60-second morning decision timer"
+                className={`min-h-[38px] px-3 rounded-full border text-[12px] font-medium flex items-center gap-1.5 transition-colors ${
+                  timerSeconds !== null && timerSeconds > 0
+                    ? 'border-[var(--at-accent)] bg-[var(--at-accent-soft)] text-[var(--at-ink)]'
+                    : timerSeconds === 0
+                      ? 'border-[var(--at-accent)] bg-[var(--at-accent)] text-[var(--at-accent-ink)]'
+                      : 'border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[var(--at-ink-secondary)]'
+                }`}
               >
-                <Columns2 className="w-3.5 h-3.5 text-[var(--at-accent)]" />
-                <span>Compare Looks</span>
+                <Clock className="w-3.5 h-3.5" />
+                <span>
+                  {timerSeconds === null
+                    ? '60s Timer'
+                    : timerSeconds === 0
+                      ? 'Sealed for today'
+                      : `${timerSeconds}s`}
+                </span>
               </button>
-            )}
+              {generatedOutfits.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setShowCompare(true)}
+                  className="min-h-[38px] px-3.5 rounded-full border border-[var(--at-border)] bg-[var(--at-surface)] hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center gap-1.5"
+                >
+                  <Columns2 className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                  <span>Compare Looks</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="space-y-5">

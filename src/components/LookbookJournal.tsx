@@ -85,8 +85,27 @@ export function LookbookJournal({
       }))
       .sort((a, b) => a.cpw - b.cpw)
       .slice(0, 4);
-    return { mostLoved, unwornGems, pricedItems };
-  }, [items]);
+
+    const moodBuckets = new Map<PsychMoodId, { sum: number; count: number }>();
+    for (const entry of journal) {
+      const prev = moodBuckets.get(entry.psychMood) ?? { sum: 0, count: 0 };
+      moodBuckets.set(entry.psychMood, {
+        sum: prev.sum + entry.feelingScore,
+        count: prev.count + 1,
+      });
+    }
+    const moodCorrelations = Array.from(moodBuckets.entries())
+      .map(([moodId, data]) => ({
+        moodId,
+        label: getPsychMoodMeta(moodId).label,
+        avg: data.sum / data.count,
+        count: data.count,
+      }))
+      .sort((a, b) => b.avg - a.avg);
+
+    const anchorCount = savedOutfits.filter((o) => o.isAnchor).length;
+    return { mostLoved, unwornGems, pricedItems, moodCorrelations, anchorCount };
+  }, [items, journal, savedOutfits]);
 
   function handleLogReflection(e: React.FormEvent) {
     e.preventDefault();
@@ -411,6 +430,8 @@ export function LookbookJournal({
                   <img
                     src={item.thumbnailDataUrl || item.imageDataUrl}
                     alt={item.name}
+                    loading="lazy"
+                    decoding="async"
                     className="h-20 mx-auto object-contain mb-2"
                   />
                   <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
@@ -441,6 +462,8 @@ export function LookbookJournal({
                     <img
                       src={item.thumbnailDataUrl || item.imageDataUrl}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="h-20 mx-auto object-contain mb-2"
                     />
                     <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
@@ -477,6 +500,8 @@ export function LookbookJournal({
                     <img
                       src={item.thumbnailDataUrl || item.imageDataUrl}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="h-20 mx-auto object-contain mb-2"
                     />
                     <p className="text-[12px] font-medium text-[var(--at-ink)] line-clamp-1">
@@ -487,6 +512,43 @@ export function LookbookJournal({
                         ? `${cpw.toFixed(0)} · unworn`
                         : `${cpw.toFixed(2)} / wear (${item.wearCount}x)`}
                     </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {insights.moodCorrelations.length > 0 && (
+            <div className="rounded-3xl border border-[var(--at-border)] bg-[var(--at-surface)] p-5">
+              <p className="font-archive text-[10px] tracking-[0.18em] uppercase text-[var(--at-accent)] mb-1">
+                Enclothed Cognition Data
+              </p>
+              <h3 className="font-editorial text-2xl text-[var(--at-ink)] mb-1">
+                Mood &amp; Ease Correlations
+              </h3>
+              <p className="text-[12px] text-[var(--at-ink-muted)] mb-3">
+                Average ease score (out of 5) across your {journal.length} journal reflections
+                {insights.anchorCount > 0
+                  ? ` · ${insights.anchorCount} Anchor Look${insights.anchorCount === 1 ? '' : 's'} saved`
+                  : ''}
+                .
+              </p>
+              <div className="space-y-2.5">
+                {insights.moodCorrelations.map((row) => (
+                  <div key={row.moodId} className="space-y-1">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <span className="font-medium text-[var(--at-ink)]">{row.label}</span>
+                      <span className="font-archive text-[10px] text-[var(--at-accent)]">
+                        {row.avg.toFixed(1)} / 5 ({row.count}{' '}
+                        {row.count === 1 ? 'log' : 'logs'})
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[var(--at-bg)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[var(--at-accent)] transition-all"
+                        style={{ width: `${Math.min(100, (row.avg / 5) * 100)}%` }}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>

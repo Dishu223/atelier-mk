@@ -4,13 +4,24 @@ import { generateGeminiJson } from '@/lib/gemini-client';
 export const maxDuration = 30;
 
 function isPrivateOrBlockedHost(hostname: string): boolean {
-  const h = hostname.toLowerCase();
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
+    !h ||
     h === 'localhost' ||
+    h === '0.0.0.0' ||
     h === '127.0.0.1' ||
     h === '::1' ||
+    h.startsWith('::ffff:127.') ||
+    h.startsWith('::ffff:10.') ||
+    h.startsWith('::ffff:192.168.') ||
+    h.startsWith('::ffff:169.254.') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd') ||
+    h.startsWith('fe80:') ||
     h.endsWith('.local') ||
+    h.endsWith('.internal') ||
     h.startsWith('10.') ||
+    h.startsWith('127.') ||
     h.startsWith('192.168.') ||
     h.startsWith('169.254.') ||
     /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
@@ -18,6 +29,17 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
     return true;
   }
   return false;
+}
+
+function assertSafeExternalUrl(raw: string): URL {
+  const parsed = new URL(raw);
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    isPrivateOrBlockedHost(parsed.hostname)
+  ) {
+    throw new Error('Blocked or unsupported URL host.');
+  }
+  return parsed;
 }
 
 function decodeHtmlEntities(str: string): string {
@@ -92,7 +114,9 @@ async function fetchImageAsDataUrl(imageUrl: string, referer?: string): Promise<
   mimeType: string;
   base64: string;
 }> {
-  const res = await fetch(imageUrl, {
+  const safeImgUrl = assertSafeExternalUrl(imageUrl).toString();
+  const res = await fetch(safeImgUrl, {
+    redirect: 'manual',
     headers: {
       'User-Agent':
         'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
@@ -101,6 +125,28 @@ async function fetchImageAsDataUrl(imageUrl: string, referer?: string): Promise<
     },
     signal: AbortSignal.timeout(12000),
   });
+
+  if (res.status >= 300 && res.status < 400) {
+    const loc = res.headers.get('location');
+    if (!loc) throw new Error('Image redirect missing target.');
+    const nextUrl = assertSafeExternalUrl(new URL(loc, safeImgUrl).toString()).toString();
+    const redirected = await fetch(nextUrl, {
+      redirect: 'error',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+        Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!redirected.ok) throw new Error(`Image host returned HTTP ${redirected.status}`);
+    const ct = (redirected.headers.get('content-type') || '').split(';')[0].trim();
+    if (!ct.startsWith('image/')) throw new Error('Redirected URL did not return an image');
+    const rBuf = await redirected.arrayBuffer();
+    if (rBuf.byteLength > 6 * 1024 * 1024) throw new Error('Image is too large (>6MB)');
+    const rB64 = Buffer.from(rBuf).toString('base64');
+    return { dataUrl: `data:${ct};base64,${rB64}`, mimeType: ct, base64: rB64 };
+  }
 
   if (!res.ok) {
     throw new Error(`Image host returned HTTP ${res.status}`);
@@ -112,8 +158,8 @@ async function fetchImageAsDataUrl(imageUrl: string, referer?: string): Promise<
   }
 
   const buf = await res.arrayBuffer();
-  if (buf.byteLength > 8 * 1024 * 1024) {
-    throw new Error('Image is too large (>8MB)');
+  if (buf.byteLength > 6 * 1024 * 1024) {
+    throw new Error('Image is too large (>6MB)');
   }
 
   const base64 = Buffer.from(buf).toString('base64');
@@ -186,6 +232,9 @@ export async function POST(req: NextRequest) {
 
     if (contentType.startsWith('image/')) {
       const buf = await res.arrayBuffer();
+      if (buf.byteLength > 6 * 1024 * 1024) {
+        return NextResponse.json({ error: 'Image is too large (>6MB).' }, { status: 413 });
+      }
       const mime = contentType.split(';')[0].trim();
       const base64 = Buffer.from(buf).toString('base64');
       imageResult = {
@@ -194,7 +243,7 @@ export async function POST(req: NextRequest) {
         base64,
       };
     } else {
-      const html = await res.text();
+      const html = (await res.text()).slice(0, 600_000);
       const productLd = extractJsonLdProduct(html);
 
       const ogTitle =

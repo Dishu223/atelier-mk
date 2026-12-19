@@ -21,9 +21,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const match = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    const match = imageDataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/);
     if (!match) {
       return NextResponse.json({ fallback: true, reason: 'Unsupported image encoding.' });
+    }
+    if (match[2].length > 8_000_000) {
+      return NextResponse.json({ error: 'Image payload too large.' }, { status: 413 });
     }
 
     const mimeType = match[1];

@@ -68,6 +68,10 @@ export interface WeatherSnapshot {
   condition: string;
   windKmh: number;
   isRainy: boolean;
+  minC?: number;
+  maxC?: number;
+  tempSwingC?: number;
+  layerAlert?: string;
   summary: string;
 }
 
@@ -91,6 +95,8 @@ export interface WardrobeItem {
   favorite: boolean;
   inLaundry?: boolean;
   price?: number;
+  bagCapacity?: 'mini' | 'everyday' | 'laptop';
+  walkable?: boolean;
   isSample?: boolean;
   archiveCode: string;
   createdAt: string;
@@ -131,6 +137,7 @@ export interface CuratedOutfit {
   canvasLayout?: Record<string, CanvasTransform>;
   plannedDate?: string;
   isSaved: boolean;
+  isAnchor?: boolean;
   wornDates: string[];
   journalNote?: string;
   createdAt: string;
