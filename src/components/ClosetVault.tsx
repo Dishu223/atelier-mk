@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Camera,
@@ -23,6 +23,7 @@ import { useBackgroundJobs } from '@/components/BackgroundJobsProvider';
 import { BatchImportModal } from '@/components/BatchImportModal';
 import { CATEGORY_LABELS, sortItemsByColorSpectrum } from '@/lib/fashion-brain';
 import {
+  cropToNormalizedBox,
   downscaleDataUrl,
   processUploadedImage,
   removeBackgroundSafely,
@@ -38,12 +39,34 @@ import type {
 interface ClosetVaultProps {
   profile: AtelierProfile;
   items: WardrobeItem[];
+  openReviewSignal?: number;
+  onRequestOpenCloset?: () => void;
   onSaveItem: (item: WardrobeItem) => void;
   onSaveItemsBatch: (items: WardrobeItem[]) => Promise<void>;
   onDeleteItem: (id: string) => void;
   onClearSamples: () => void;
   onStyleAroundItem: (itemId: string) => void;
 }
+
+interface PendingDraftSnapshot {
+  image: string;
+  thumb: string;
+  hex: string;
+  name: string;
+  category: ClothingCategory;
+  subCategory: string;
+  colors: string;
+  fabric: string;
+  metal: MetalTone;
+  formality: FormalityLevel;
+  warmth: 1 | 2 | 3 | 4 | 5;
+  fitNotes: string;
+  bagCapacity: 'mini' | 'everyday' | 'laptop' | '';
+  walkable: boolean;
+  statusMessage: string | null;
+}
+
+let cachedScanDraft: PendingDraftSnapshot | null = null;
 
 const CATEGORIES: Array<'all' | ClothingCategory> = [
   'all',
@@ -60,6 +83,8 @@ const CATEGORIES: Array<'all' | ClothingCategory> = [
 export function ClosetVault({
   profile,
   items,
+  openReviewSignal = 0,
+  onRequestOpenCloset,
   onSaveItem,
   onSaveItemsBatch,
   onDeleteItem,
@@ -96,7 +121,9 @@ export function ClosetVault({
   const [draftBagCapacity, setDraftBagCapacity] = useState<'mini' | 'everyday' | 'laptop' | ''>('');
   const [draftWalkable, setDraftWalkable] = useState<boolean>(true);
   const [cutoutBusy, setCutoutBusy] = useState<string | null>(null);
+  const [flatLayBusy, setFlatLayBusy] = useState(false);
   const [tagBusy, setTagBusy] = useState(false);
+  const [originalUploadUrl, setOriginalUploadUrl] = useState('');
   const [autoMagic, setAutoMagic] = useState(true);
   const [scanStage, setScanStage] = useState<{
     vision: 'idle' | 'running' | 'done' | 'fallback';
@@ -107,6 +134,38 @@ export function ClosetVault({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const { startJob, finishJob, failJob } = useBackgroundJobs();
+
+  // Keep modal + draft working even if user switches tabs and clicks "Review" on the toast
+  useEffect(() => {
+    if (openReviewSignal <= 0) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      if (cachedScanDraft) {
+        const d = cachedScanDraft;
+        setDraftImage(d.image);
+        setDraftThumb(d.thumb);
+        setDraftHex(d.hex);
+        setDraftName(d.name);
+        setDraftCategory(d.category);
+        setDraftSubCategory(d.subCategory);
+        setDraftColors(d.colors);
+        setDraftFabric(d.fabric);
+        setDraftMetal(d.metal);
+        setDraftFormality(d.formality);
+        setDraftWarmth(d.warmth);
+        setDraftFitNotes(d.fitNotes);
+        setDraftBagCapacity(d.bagCapacity);
+        setDraftWalkable(d.walkable);
+        setStatusMessage(d.statusMessage);
+      }
+      setEditingItem(null);
+      setShowAddModal(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [openReviewSignal]);
 
   const hasSamples = useMemo(() => items.some((i) => i.isSample), [items]);
 
@@ -192,7 +251,10 @@ export function ClosetVault({
     if (typeof t.walkable === 'boolean') setDraftWalkable(t.walkable);
   }
 
-  async function runAutoTagForImage(imageForScan: string): Promise<'done' | 'fallback'> {
+  async function runAutoTagForImage(imageForScan: string): Promise<{
+    status: 'done' | 'fallback';
+    tags?: Record<string, unknown>;
+  }> {
     try {
       setTagBusy(true);
       const scanInput = await downscaleDataUrl(imageForScan, 768);
@@ -206,18 +268,21 @@ export function ClosetVault({
       });
       const data = await res.json();
       if (data.fallback || !data.tags) {
-        return 'fallback';
+        return { status: 'fallback' };
       }
-      applyVisionTags(data.tags as Record<string, unknown>);
-      return 'done';
+      const tags = data.tags as Record<string, unknown>;
+      applyVisionTags(tags);
+      return { status: 'done', tags };
     } catch {
-      return 'fallback';
+      return { status: 'fallback' };
     } finally {
       setTagBusy(false);
     }
   }
 
-  async function runCutoutForImage(sourceUrl: string): Promise<'done' | 'skipped'> {
+  async function runCutoutForImage(
+    sourceUrl: string
+  ): Promise<{ status: 'done' | 'skipped'; cutoutDataUrl?: string; thumbDataUrl?: string; dominantHex?: string }> {
     try {
       setCutoutBusy('Removing background...');
       const res = await removeBackgroundSafely(sourceUrl, (msg) => setCutoutBusy(msg));
@@ -226,11 +291,65 @@ export function ClosetVault({
       if (res.dominantHex && res.dominantHex !== '#CBB8AC') {
         setDraftHex((prev) => (prev === '#C9A89C' ? res.dominantHex : prev));
       }
-      return 'done';
+      return { status: 'done', ...res };
     } catch {
-      return 'skipped';
+      return { status: 'skipped' };
     } finally {
       setCutoutBusy(null);
+    }
+  }
+
+  async function handleGenerateFlatLay() {
+    const source = originalUploadUrl || draftImage;
+    if (!source) return;
+    const jobId = 'closet_flatlay';
+    try {
+      setFlatLayBusy(true);
+      setStatusMessage('Creating clean flat-lay product shot...');
+      startJob({
+        id: jobId,
+        label: 'Generating flat-lay garment shot',
+        sublabel: 'Extracting clothes laying flat (no person)',
+        actionLabel: 'Review',
+        onAction: () => onRequestOpenCloset?.(),
+      });
+      const res = await fetch('/api/flatlay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageDataUrl: await downscaleDataUrl(source, 900),
+          garmentName: draftName || draftSubCategory || 'garment',
+          apiKeyOverride: profile.geminiApiKeyOverride,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.imageDataUrl) {
+        const msg = data.error || 'Flat-Lay Studio unavailable right now.';
+        setStatusMessage(msg);
+        failJob(jobId, msg);
+        return;
+      }
+      // Cleanly remove white backdrop & center the flat-lay garment
+      const cutout = await runCutoutForImage(data.imageDataUrl);
+      if (cutout.status !== 'done') {
+        const full = await downscaleDataUrl(data.imageDataUrl, 960);
+        const thumb = await downscaleDataUrl(data.imageDataUrl, 360);
+        setDraftImage(full);
+        setDraftThumb(thumb);
+      }
+      const doneMsg = 'Flat-lay studio shot ready — laying flat with no person!';
+      setStatusMessage(doneMsg);
+      finishJob(jobId, {
+        label: 'Flat-lay ready',
+        sublabel: 'Tap Review to save to closet',
+        actionLabel: 'Review',
+        onAction: () => onRequestOpenCloset?.(),
+      });
+    } catch {
+      setStatusMessage('Flat-Lay Studio unavailable right now.');
+      failJob(jobId, 'Could not generate flat-lay');
+    } finally {
+      setFlatLayBusy(false);
     }
   }
 
@@ -257,6 +376,7 @@ export function ClosetVault({
     try {
       setStatusMessage('Optimizing & scanning garment...');
       const processed = await processUploadedImage(file, 1024);
+      setOriginalUploadUrl(processed.fullDataUrl);
       setDraftImage(processed.fullDataUrl);
       setDraftThumb(processed.thumbDataUrl);
       setDraftHex(processed.dominantHex);
@@ -268,53 +388,101 @@ export function ClosetVault({
       }
 
       setScanStage({ vision: 'running', cutout: 'running' });
-      setStatusMessage('Scanning details & removing background in parallel...');
+      setStatusMessage('Scanning garment & auto-cropping out background...');
       const scanJobId = 'closet_snap_scan';
       startJob({
         id: scanJobId,
         label: 'Scanning & cutting out garment',
-        sublabel: 'You can keep browsing — details auto-fill in background',
+        sublabel: 'You can keep browsing — tap Review when ready',
         actionLabel: 'Open',
-        onAction: () => setShowAddModal(true),
+        onAction: () => onRequestOpenCloset?.(),
       });
 
-      const visionPromise = runAutoTagForImage(processed.fullDataUrl).then((res) => {
-        setScanStage((prev) => ({ ...prev, vision: res }));
-        return res;
-      });
-      const cutoutPromise = runCutoutForImage(processed.fullDataUrl).then((res) => {
-        setScanStage((prev) => ({ ...prev, cutout: res }));
-        return res;
-      });
+      // Step 1: Run fast Gemini Vision first to detect garmentBox + hasPerson
+      const visionOut = await runAutoTagForImage(processed.fullDataUrl);
+      setScanStage((prev) => ({ ...prev, vision: visionOut.status }));
 
-      const [visionResult, cutoutResult] = await Promise.all([visionPromise, cutoutPromise]);
+      let cutoutSource = processed.fullDataUrl;
+      let autoCroppedPerson = false;
+      const t = visionOut.tags;
+      if (
+        t &&
+        t.hasPerson === true &&
+        Array.isArray(t.garmentBox) &&
+        t.garmentBox.length === 4 &&
+        t.garmentBox.every((n) => typeof n === 'number')
+      ) {
+        setStatusMessage('Person detected — cropping to just the garment...');
+        cutoutSource = await cropToNormalizedBox(
+          processed.fullDataUrl,
+          t.garmentBox as [number, number, number, number],
+          0.04
+        );
+        autoCroppedPerson = true;
+      }
 
-      if (visionResult === 'done' && cutoutResult === 'done') {
-        setStatusMessage('All set — scanned, background removed, centered & formatted. Ready to save!');
+      // Step 2: Run background removal + speck-filtered tight centering
+      const cutoutOut = await runCutoutForImage(cutoutSource);
+      setScanStage((prev) => ({ ...prev, cutout: cutoutOut.status }));
+
+      const finalImage = cutoutOut.cutoutDataUrl ?? cutoutSource;
+      const finalThumb = cutoutOut.thumbDataUrl ?? processed.thumbDataUrl;
+      const finalHex =
+        (typeof t?.primaryHex === 'string' && t.primaryHex) ||
+        cutoutOut.dominantHex ||
+        processed.dominantHex;
+
+      let finalMsg = 'Photo ready. Fill in quick details below or retry Auto-Tag.';
+      if (visionOut.status === 'done' && cutoutOut.status === 'done') {
+        finalMsg = autoCroppedPerson
+          ? 'Garment cropped, background removed & centered! Tap Flat-Lay Studio for a full laying-flat shot.'
+          : 'All set — scanned, background removed, centered & formatted. Ready to save!';
+      } else if (visionOut.status === 'done') {
+        finalMsg = 'Details scanned! Cutout paused on this device (you can retry or save as-is).';
+      } else if (cutoutOut.status === 'done') {
+        finalMsg = 'Clean studio cutout ready! Add a name and save.';
+      }
+      setStatusMessage(finalMsg);
+
+      // Persist snapshot so clicking "Review" from ANY tab opens the modal with data intact
+      cachedScanDraft = {
+        image: finalImage,
+        thumb: finalThumb,
+        hex: finalHex,
+        name: typeof t?.name === 'string' ? t.name : '',
+        category: (t?.category as ClothingCategory) || 'tops',
+        subCategory: typeof t?.subCategory === 'string' ? t.subCategory : 'Top',
+        colors:
+          Array.isArray(t?.colors) && t.colors.length
+            ? (t.colors as string[]).join(', ')
+            : 'Warm Cream',
+        fabric: typeof t?.fabric === 'string' ? t.fabric : 'Cotton',
+        metal: (t?.metalTone as MetalTone) || 'none',
+        formality: (t?.formality as FormalityLevel) || 'smart-casual',
+        warmth: t?.warmth
+          ? (Math.min(5, Math.max(1, Number(t.warmth))) as 1 | 2 | 3 | 4 | 5)
+          : 2,
+        fitNotes: typeof t?.fitNotes === 'string' ? t.fitNotes : '',
+        bagCapacity:
+          t?.bagCapacity === 'mini' ||
+          t?.bagCapacity === 'everyday' ||
+          t?.bagCapacity === 'laptop'
+            ? t.bagCapacity
+            : '',
+        walkable: typeof t?.walkable === 'boolean' ? t.walkable : true,
+        statusMessage: finalMsg,
+      };
+
+      if (visionOut.status === 'done' || cutoutOut.status === 'done') {
         finishJob(scanJobId, {
-          label: 'Garment ready to save',
-          sublabel: 'Scanned, BG removed & studio centered',
+          label: typeof t?.name === 'string' ? `Ready · ${t.name}` : 'Garment ready to save',
+          sublabel: autoCroppedPerson
+            ? 'Cropped to garment & BG removed'
+            : 'Scanned & studio centered',
           actionLabel: 'Review',
-          onAction: () => setShowAddModal(true),
-        });
-      } else if (visionResult === 'done') {
-        setStatusMessage('Details scanned automatically! Cutout paused on this device (you can retry or save as-is).');
-        finishJob(scanJobId, {
-          label: 'Garment details scanned',
-          sublabel: 'Tap to review & save',
-          actionLabel: 'Review',
-          onAction: () => setShowAddModal(true),
-        });
-      } else if (cutoutResult === 'done') {
-        setStatusMessage('Clean studio cutout ready! Add a name and save (auto-tag offline/no key).');
-        finishJob(scanJobId, {
-          label: 'Clean cutout ready',
-          sublabel: 'Add a title to save',
-          actionLabel: 'Review',
-          onAction: () => setShowAddModal(true),
+          onAction: () => onRequestOpenCloset?.(),
         });
       } else {
-        setStatusMessage('Photo ready. Fill in quick details below or retry Auto-Tag.');
         failJob(scanJobId, 'Manual details needed');
       }
     } catch {
@@ -327,9 +495,9 @@ export function ClosetVault({
     if (!draftImage) return;
     setScanStage((prev) => ({ ...prev, cutout: 'running' }));
     const result = await runCutoutForImage(draftImage);
-    setScanStage((prev) => ({ ...prev, cutout: result }));
+    setScanStage((prev) => ({ ...prev, cutout: result.status }));
     setStatusMessage(
-      result === 'done'
+      result.status === 'done'
         ? 'Clean centered studio cutout ready.'
         : 'In-browser cutout paused on this device. Tip: In iPhone Photos, long-press the item -> Copy -> upload PNG!'
     );
@@ -340,9 +508,9 @@ export function ClosetVault({
     setScanStage((prev) => ({ ...prev, vision: 'running' }));
     setStatusMessage(`${profile.stylistName} is inspecting texture & silhouette...`);
     const result = await runAutoTagForImage(draftImage);
-    setScanStage((prev) => ({ ...prev, vision: result }));
+    setScanStage((prev) => ({ ...prev, vision: result.status }));
     setStatusMessage(
-      result === 'done'
+      result.status === 'done'
         ? `${profile.stylistName} tagged this piece automatically.`
         : 'Auto-tag unavailable offline or no key set; fill in quick details below.'
     );
@@ -388,6 +556,8 @@ export function ClosetVault({
     };
 
     onSaveItem(item);
+    cachedScanDraft = null;
+    setOriginalUploadUrl('');
     setShowAddModal(false);
   }
 
@@ -890,6 +1060,24 @@ export function ClosetVault({
                       </div>
                     </div>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={flatLayBusy || Boolean(cutoutBusy)}
+                    onClick={handleGenerateFlatLay}
+                    className="w-full min-h-[42px] px-3 rounded-xl border border-[var(--at-accent)]/50 bg-[var(--at-accent-soft)]/55 hover:border-[var(--at-accent)] text-[12px] font-medium text-[var(--at-ink)] flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {flatLayBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--at-accent)]" />
+                    ) : (
+                      <Wand2 className="w-3.5 h-3.5 text-[var(--at-accent)]" />
+                    )}
+                    <span>
+                      {flatLayBusy
+                        ? 'Generating Flat-Lay...'
+                        : 'Make Flat-Lay Product Shot (Remove Person)'}
+                    </span>
+                  </button>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button

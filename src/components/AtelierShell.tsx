@@ -43,6 +43,7 @@ export function AtelierShell() {
   const [activeTab, setActiveTab] = useState<TabId>('atelier');
   const [showSettings, setShowSettings] = useState(false);
   const [anchorItemId, setAnchorItemId] = useState<string | null>(null);
+  const [closetOpenRequest, setClosetOpenRequest] = useState(0);
   const [syncState, setSyncState] = useState<'idle' | 'syncing' | 'synced'>('idle');
   const [undoToast, setUndoToast] = useState<{
     message: string;
@@ -390,6 +391,11 @@ export function AtelierShell() {
           <ClosetVault
             profile={profile}
             items={items}
+            openReviewSignal={closetOpenRequest}
+            onRequestOpenCloset={() => {
+              setActiveTab('closet');
+              setClosetOpenRequest((n) => n + 1);
+            }}
             onSaveItem={handleSaveItem}
             onSaveItemsBatch={handleSaveItemsBatch}
             onDeleteItem={handleDeleteItem}

@@ -106,14 +106,55 @@ export async function downscaleDataUrl(dataUrl: string, maxDim = 800): Promise<s
 }
 
 /**
- * Auto-trims empty transparent margins from a background-removed cutout,
+ * Crops an image data URL to a normalized bounding box [ymin, xmin, ymax, xmax]
+ * on a 0..1000 scale (as returned by Gemini Vision), with optional padding.
+ */
+export async function cropToNormalizedBox(
+  dataUrl: string,
+  box: [number, number, number, number],
+  paddingRatio = 0.04
+): Promise<string> {
+  const [ymin, xmin, ymax, xmax] = box;
+  const img = await loadImage(dataUrl);
+  const w = img.width;
+  const h = img.height;
+
+  const rawX = (Math.max(0, Math.min(1000, xmin)) / 1000) * w;
+  const rawY = (Math.max(0, Math.min(1000, ymin)) / 1000) * h;
+  const rawW = ((Math.max(0, Math.min(1000, xmax)) - Math.max(0, Math.min(1000, xmin))) / 1000) * w;
+  const rawH = ((Math.max(0, Math.min(1000, ymax)) - Math.max(0, Math.min(1000, ymin))) / 1000) * h;
+
+  if (rawW < w * 0.08 || rawH < h * 0.08) {
+    return dataUrl;
+  }
+
+  const padX = rawW * paddingRatio;
+  const padY = rawH * paddingRatio;
+  const sx = Math.max(0, Math.floor(rawX - padX));
+  const sy = Math.max(0, Math.floor(rawY - padY));
+  const ex = Math.min(w, Math.ceil(rawX + rawW + padX));
+  const ey = Math.min(h, Math.ceil(rawY + rawH + padY));
+  const cw = Math.max(1, ex - sx);
+  const ch = Math.max(1, ey - sy);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+  ctx.drawImage(img, sx, sy, cw, ch, 0, 0, cw, ch);
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Auto-trims empty transparent margins (ignoring isolated stray speck pixels),
  * centers the garment on a uniform square studio canvas with balanced padding,
  * and returns both the formatted PNG cutout and a crisp thumbnail + dominant hex.
  */
 export async function trimAndCenterCutout(
   cutoutDataUrl: string,
   targetSize = 960,
-  paddingRatio = 0.08
+  paddingRatio = 0.07
 ): Promise<{ cutoutDataUrl: string; thumbDataUrl: string; dominantHex: string }> {
   const img = await loadImage(cutoutDataUrl);
   const srcW = img.width;
@@ -133,10 +174,9 @@ export async function trimAndCenterCutout(
   sCtx.drawImage(img, 0, 0);
   const pixels = sCtx.getImageData(0, 0, srcW, srcH).data;
 
-  let minX = srcW;
-  let minY = srcH;
-  let maxX = -1;
-  let maxY = -1;
+  // Build row/column solid-pixel counts to ignore stray background specks
+  const rowCounts = new Int32Array(srcH);
+  const colCounts = new Int32Array(srcW);
   let r = 0;
   let g = 0;
   let b = 0;
@@ -145,12 +185,9 @@ export async function trimAndCenterCutout(
   for (let y = 0; y < srcH; y++) {
     for (let x = 0; x < srcW; x++) {
       const idx = (y * srcW + x) * 4;
-      const alpha = pixels[idx + 3];
-      if (alpha > 24) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
+      if (pixels[idx + 3] > 60) {
+        rowCounts[y]++;
+        colCounts[x]++;
         if ((x + y) % 8 === 0) {
           r += pixels[idx];
           g += pixels[idx + 1];
@@ -161,7 +198,20 @@ export async function trimAndCenterCutout(
     }
   }
 
-  const hasBounds = maxX > minX && maxY > minY;
+  const minRowDensity = Math.max(4, Math.floor(srcW * 0.008));
+  const minColDensity = Math.max(4, Math.floor(srcH * 0.008));
+
+  let minY = 0;
+  while (minY < srcH - 1 && rowCounts[minY] < minRowDensity) minY++;
+  let maxY = srcH - 1;
+  while (maxY > minY && rowCounts[maxY] < minRowDensity) maxY--;
+
+  let minX = 0;
+  while (minX < srcW - 1 && colCounts[minX] < minColDensity) minX++;
+  let maxX = srcW - 1;
+  while (maxX > minX && colCounts[maxX] < minColDensity) maxX--;
+
+  const hasBounds = maxX - minX > 12 && maxY - minY > 12;
   const cropX = hasBounds ? minX : 0;
   const cropY = hasBounds ? minY : 0;
   const cropW = hasBounds ? maxX - minX + 1 : srcW;

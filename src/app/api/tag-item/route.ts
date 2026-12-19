@@ -47,6 +47,8 @@ Return ONLY valid JSON with these exact keys:
   "warmth": 1 to 5 integer (1=breezy summer, 3=midweight, 5=heavy winter coat),
   "bagCapacity": "ONLY if category is bags: mini | everyday | laptop, otherwise null",
   "walkable": "ONLY if category is shoes: true if all-day campus walkable (flats/sneakers/loafers/low boots), false if heels/delicate, otherwise null",
+  "hasPerson": "boolean — true if a human face, body, or person is wearing/holding the item in the photo",
+  "garmentBox": "tight bounding box around ONLY the main garment/item itself (excluding face, head, hands, legs, and background) as [ymin, xmin, ymax, xmax] integers from 0 to 1000",
   "fitNotes": "one short styling/proportion note (max 14 words)"
 }`;
 
