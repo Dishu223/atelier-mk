@@ -229,6 +229,10 @@ export async function POST(req: NextRequest) {
     let pageDesc = '';
     let jsonLdColor = '';
     let jsonLdMaterial = '';
+    let jsonLdBrand = '';
+    let jsonLdCategory = '';
+    let jsonLdPrice: number | undefined;
+    let compositionSnippet = '';
 
     if (contentType.startsWith('image/')) {
       const buf = await res.arrayBuffer();
@@ -262,6 +266,42 @@ export async function POST(req: NextRequest) {
 
       jsonLdColor = productLd?.color ? String(productLd.color) : '';
       jsonLdMaterial = productLd?.material ? String(productLd.material) : '';
+      if (productLd?.brand) {
+        jsonLdBrand =
+          typeof productLd.brand === 'string'
+            ? productLd.brand
+            : String((productLd.brand as Record<string, unknown>).name ?? '');
+      }
+      jsonLdCategory = productLd?.category ? String(productLd.category) : '';
+
+      // Extract real listing price from JSON-LD offers or product:* meta tags
+      const rawOffers = productLd?.offers;
+      const firstOffer = Array.isArray(rawOffers) ? rawOffers[0] : rawOffers;
+      const rawPrice =
+        (firstOffer && typeof firstOffer === 'object'
+          ? (firstOffer as Record<string, unknown>).price ??
+            (firstOffer as Record<string, unknown>).lowPrice
+          : undefined) ??
+        extractMetaTag(html, 'property', 'product:price:amount') ??
+        extractMetaTag(html, 'property', 'og:price:amount');
+      const parsedPrice =
+        rawPrice !== undefined ? Number(String(rawPrice).replace(/[^0-9.]/g, '')) : NaN;
+      if (!Number.isNaN(parsedPrice) && parsedPrice > 0) {
+        jsonLdPrice = parsedPrice;
+      }
+
+      // Extract fabric / material / composition percentages from visible HTML text
+      const visibleText = html
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ');
+      const compMatches = visibleText.match(
+        /(?:\d{1,3}%\s*(?:cotton|linen|silk|wool|cashmere|polyester|viscose|rayon|nylon|elastane|spandex|leather|suede|denim|modal|lyocell|tencel|acrylic|polyamide)(?:\s*[,;/]\s*\d{1,3}%\s*[a-z]+)*)/gi
+      );
+      if (compMatches?.length) {
+        compositionSnippet = Array.from(new Set(compMatches.slice(0, 4))).join('; ').slice(0, 220);
+      }
 
       let ldImage = '';
       if (productLd?.image) {
@@ -303,35 +343,43 @@ export async function POST(req: NextRequest) {
       subCategory: 'Piece',
       colors: jsonLdColor ? [jsonLdColor] : ['Neutral'],
       primaryHex: '#CBB8AC',
-      fabric: jsonLdMaterial || 'Cotton Blend',
+      fabric: jsonLdMaterial || compositionSnippet || 'Cotton Blend',
       metalTone: 'none',
       formality: 'smart-casual',
       seasons: ['all-season'],
       warmth: 2,
+      price: jsonLdPrice,
       fitNotes: pageDesc.slice(0, 90),
     };
 
     if (apiKey) {
       try {
-        const prompt = `Analyze this clothing/accessory product image and scraped store text for an editorial digital wardrobe.
-Scraped Title: ${pageTitle || 'Unknown'}
-Scraped Description: ${pageDesc.slice(0, 260) || 'None'}
-Scraped Color: ${jsonLdColor || 'Unknown'}
-Scraped Material: ${jsonLdMaterial || 'Unknown'}
+        const prompt = `Analyze this clothing/accessory product image AND verified website product metadata for an editorial digital wardrobe.
+VERIFIED WEBSITE DETAILS (TRUST THESE OVER GUESSING whenever present):
+- Brand: ${jsonLdBrand || 'Unknown'}
+- Title: ${pageTitle || 'Unknown'}
+- Category Hint: ${jsonLdCategory || 'Unknown'}
+- Color Listed on Site: ${jsonLdColor || 'Not listed'}
+- Material Listed on Site: ${jsonLdMaterial || 'Not listed'}
+- Fabric Composition Found on Page: ${compositionSnippet || 'None found'}
+- Description: ${pageDesc.slice(0, 500) || 'None'}
+${jsonLdPrice ? `- Listed Price: ${jsonLdPrice}` : ''}
 
 Return ONLY valid JSON with these exact keys:
 {
-  "name": "clean concise item title without store clutter or prices (3-6 words)",
+  "name": "clean concise item title using exact product style & brand if helpful, no store clutter/prices (3-6 words)",
   "category": "one of: tops | bottoms | dresses | outerwear | shoes | bags | jewelry | accessories",
   "subCategory": "e.g. Blouse, Cardigan, Wide-Leg Trousers, Midi Skirt, Midi Dress, Trench Coat, Loafers, Tote Bag, Earrings, Necklace, Silk Scarf",
-  "colors": ["Primary Color Name", "Secondary Color Name if visible"],
+  "colors": ["Exact color from website if listed, otherwise visual color", "Secondary Color if visible"],
   "primaryHex": "#RRGGBB hex color of main piece",
-  "fabric": "material (e.g. Silk, Linen, Ribbed Knit, Denim, Leather, Gold Vermeil, Pearl)",
+  "fabric": "use exact material/composition from the website if present (e.g. '100% Organic Cotton', '65% Linen, 35% Viscose'), otherwise visual estimate",
   "metalTone": "one of: gold | silver | rose-gold | pearl | mixed | none",
   "formality": "one of: lounge | casual | smart-casual | tailored | evening",
   "seasons": ["subset of: spring, summer, autumn, winter, all-season"],
   "warmth": 1 to 5 integer,
-  "fitNotes": "one short styling/proportion note (max 14 words)"
+  "bagCapacity": "ONLY if category is bags: mini | everyday | laptop, otherwise null",
+  "walkable": "ONLY if category is shoes: true if all-day campus walkable (flats/sneakers/loafers/low boots), false if heels/delicate, otherwise null",
+  "fitNotes": "one short styling/proportion/fit note grounded in the website description (max 16 words)"
 }`;
 
         const { json } = await generateGeminiJson({
@@ -348,7 +396,11 @@ Return ONLY valid JSON with these exact keys:
           ],
         });
         if (json && typeof json === 'object') {
-          tags = { ...tags, ...(json as Record<string, unknown>) };
+          tags = {
+            ...tags,
+            ...(json as Record<string, unknown>),
+            ...(jsonLdPrice !== undefined ? { price: jsonLdPrice } : {}),
+          };
         }
       } catch {
         // Keep scraped fallback tags if Gemini fails

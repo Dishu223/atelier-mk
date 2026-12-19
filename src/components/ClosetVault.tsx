@@ -985,8 +985,21 @@ export function ClosetVault({
                             );
                           }
                           if (t.fitNotes) setDraftFitNotes(String(t.fitNotes));
+                          if (typeof t.price === 'number' && t.price > 0) {
+                            setDraftPrice(String(t.price));
+                          }
+                          if (
+                            t.bagCapacity === 'mini' ||
+                            t.bagCapacity === 'everyday' ||
+                            t.bagCapacity === 'laptop'
+                          ) {
+                            setDraftBagCapacity(t.bagCapacity);
+                          }
+                          if (typeof t.walkable === 'boolean') {
+                            setDraftWalkable(t.walkable);
+                          }
                           setQuickUrl('');
-                          setStatusMessage('Imported photo & info from URL.');
+                          setStatusMessage('Imported verified photo & details from website!');
                         } catch {
                           setStatusMessage('Could not fetch this URL.');
                         } finally {
